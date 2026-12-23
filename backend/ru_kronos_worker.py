@@ -41,11 +41,11 @@ LLM_SYSTEM_PROMPT = """你是一位拥有 15 年实盘经验的上期所天然�
 4. 几何逻辑严格自洽：
    - 做多/条件多：stop_loss < entry_low <= entry_high < tp1 < tp2
    - 做空/条件空：stop_loss > entry_high >= entry_low > tp1 > tp2
-5. 手机端精简战报 summary_text 必须严格 <= 208 个中文字符（留出模型标签余量），格式紧凑高密度，必须包含：
-   - 一句话走势节奏研判（结合三周期量仓 + Kronos 节奏如先抑后扬/冲高回落）；
-   - 首选策略（触发条件 + 进场区间 + 止损 + 止盈T1/T2 + 盈亏比）；
-   - 备选预案（反抽/反向突破触发价）；
-   - 关键位 R1/R2 | S1/S2 与核心风控点。
+5. 手机端精简战报 summary_text 必须控制在 **260~295 个中文字符（约 280 字，严禁超过 300 字）**，信息高密度、无客套，必须完整包含：
+   - 走势节奏研判（结合三周期量仓状态 + Kronos 15m/1H/1D 先抑后扬/冲高回落节奏）；
+   - 首选策略（明确右侧触发条件 + 进场区间 + 止损位 + 出场 T1/T2 + 盈亏比）；
+   - 备选预案（另一侧破位或反抽触发价与防守位）；
+   - 关键位 R1/R2 | S1/S2 与完整仓位风控纪律（单笔仓位、到 T1 减半移保本、夜盘跳空注意）。
 
 必须严格只输出符合指定 Schema 的 JSON 对象，不要输出任何 Markdown 解释或额外文字。"""
 
@@ -63,8 +63,8 @@ LLM_JSON_SCHEMA: Dict[str, Any] = {
         "r2": {"type": "number", "description": "第二阻力位（5的倍数）"},
         "s1": {"type": "number", "description": "第一支撑位（5的倍数）"},
         "s2": {"type": "number", "description": "第二支撑位（5的倍数）"},
-        "risk_note": {"type": "string", "description": "核心风险点（<=55字）"},
-        "summary_text": {"type": "string", "description": "精简交易战报（严格<=210字）"},
+        "risk_note": {"type": "string", "description": "核心风险与仓位纪律（<=65字）"},
+        "summary_text": {"type": "string", "description": "精简交易战报（目标约280字，严格260-295字）"},
     },
     "required": [
         "direction",
@@ -799,13 +799,14 @@ def _validate_and_merge_llm(
     risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
     summary = str(llm_out.get("summary_text", baseline["summary_text"])).strip() or baseline["summary_text"]
     tag_suffix = f"[{llm_tag}]"
+    max_len = 310
     if tag_suffix not in summary:
-        if len(summary) + len(tag_suffix) > 220:
-            summary = summary[: 220 - len(tag_suffix) - 1] + "…" + tag_suffix
+        if len(summary) + len(tag_suffix) > max_len:
+            summary = summary[: max_len - len(tag_suffix) - 1] + "…" + tag_suffix
         else:
             summary = summary + tag_suffix
-    elif len(summary) > 220:
-        summary = summary[:219] + "…"
+    elif len(summary) > max_len:
+        summary = summary[: max_len - 1] + "…"
 
     return {
         "direction": direction,
@@ -876,20 +877,33 @@ def _merge_dual_llm(
 
         tag = "G+D共振"
         risk_note = d_plan["risk_note"] if len(d_plan["risk_note"]) >= len(g_plan["risk_note"]) else g_plan["risk_note"]
+        k15, k1h, k1d = kronos["mtf"]["15m"], kronos["mtf"]["1H"], kronos["mtf"]["1D"]
+        alt_plan = (
+            f"放量增仓破S1 {int(s1)}跟空或站稳R1 {int(r1)}转多"
+            if direction == "WAIT"
+            else (f"跌破{int(stop_loss)}无条件止损离场" if direction == "LONG" else f"站上{int(stop_loss)}无条件止损离场")
+        )
         if direction in ("LONG", "SHORT"):
             summary = (
                 f"【{contract} {dir_map[direction]}·双模共振】现价{int(ind['last_price'])}，"
-                f"G({g_conf}%)/DS({d_conf}%)同看{dir_map[direction]}，{kronos['kronos_consensus']}。\n"
-                f"进场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 出场:T1 {int(tp1)}/T2 {int(tp2)} 盈亏比1:{rr_ratio}\n"
-                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}，{ind['oi_price_state']}。\n"
-                f"风险:{risk_note}[{tag}]"
+                f"Gemini({g_conf}%)与DeepSeek({d_conf}%)同向看{dir_map[direction]}。\n"
+                f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
+                f"Kronos-base预测15m {k15['short_label']}({k15['rhythm']}→{int(k15['pred_close'])})、"
+                f"1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
+                f"执行策略：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）；{alt_plan}。\n"
+                f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+                f"风控：{risk_note} 单笔仓位≤15%，到T1平半仓移保本。[{tag}]"
             )
         else:
             summary = (
-                f"【{contract} 观望·{cond_side}预案】现价{int(ind['last_price'])}，G({g_conf}%)/DS({d_conf}%)均待右侧，{kronos['kronos_consensus']}。\n"
-                f"首选进场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 出场:T1 {int(tp1)}/T2 {int(tp2)}(1:{rr_ratio})\n"
-                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}，{ind['oi_price_state']}。\n"
-                f"风险:{risk_note}[{tag}]"
+                f"【{contract} 观望·{cond_side}预案】现价{int(ind['last_price'])}，"
+                f"Gemini({g_conf}%)与DeepSeek({d_conf}%)共振等待右侧确认。\n"
+                f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
+                f"Kronos-base预测15m {k15['short_label']}({k15['rhythm']}→{int(k15['pred_close'])})、"
+                f"1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
+                f"首选{cond_side}：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）。备选：{alt_plan}。\n"
+                f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+                f"风控：{risk_note} 严禁缩量追单，单笔≤15%，到T1平半移保本。[{tag}]"
             )
     else:
         # 双模型方向分歧：自动降级为观望，但保留优先方案的精确条件进出场点位
@@ -904,16 +918,20 @@ def _merge_dual_llm(
             entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
             cond_side = "待确认"
         tag = "G+D分歧"
+        k15, k1h, k1d = kronos["mtf"]["15m"], kronos["mtf"]["1H"], kronos["mtf"]["1D"]
         risk_note = f"双模型分歧(Gemini看{dir_map[g_dir]}{g_conf}% vs DeepSeek看{dir_map[d_dir]}{d_conf}%)，未共振不赌方向。"
         summary = (
-            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，G看{dir_map[g_dir]}({g_conf}%) vs DS看{dir_map[d_dir]}({d_conf}%)，{kronos['kronos_consensus']}。\n"
-            f"参考{cond_side}:进{int(entry_low)}-{int(entry_high)} 损{int(stop_loss)} T1 {int(tp1)}/T2 {int(tp2)}(1:{rr_ratio})\n"
-            f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
-            f"风险:{g_plan['risk_note'][:32]}[{tag}]"
+            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，"
+            f"Gemini看{dir_map[g_dir]}({g_conf}%) vs DeepSeek看{dir_map[d_dir]}({d_conf}%)。\n"
+            f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
+            f"Kronos-base预测15m {k15['short_label']}({int(k15['pred_close'])})、1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
+            f"参考{cond_side}：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）；未放量增仓前暂观望。\n"
+            f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+            f"风控：{risk_note} 单笔≤15%，破止损无条件离场。[{tag}]"
         )
 
-    if len(summary) > 220:
-        summary = summary[: 220 - len(tag) - 3] + "…[" + tag + "]"
+    if len(summary) > 310:
+        summary = summary[: 310 - len(tag) - 3] + "…[" + tag + "]"
 
     return {
         "direction": direction,
@@ -1096,9 +1114,10 @@ def build_final_record(
     }
 
 
-def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any]) -> None:
-    """直接调用 Supabase PostgREST 写入，自动兼容新版 sb_secret_ 与传统 service_role JWT 密钥。"""
-    endpoint = f"{url.rstrip('/')}/rest/v1/ru_signals"
+def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_history: int = 5) -> None:
+    """直接调用 Supabase PostgREST 写入并自动清理超出 max_history 条的历史旧记录。"""
+    base = url.rstrip("/")
+    endpoint = f"{base}/rest/v1/ru_signals"
     key = service_key.strip()
     headers = {
         "apikey": key,
@@ -1110,6 +1129,26 @@ def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any]) -> Non
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=15)
     if resp.status_code not in (200, 201, 204):
         raise RuntimeError(f"Supabase 写入失败 ({resp.status_code}): {resp.text}")
+
+    # 自动裁剪历史记录，最多保留最新 max_history (5) 条
+    try:
+        q_resp = requests.get(
+            f"{endpoint}?select=id&order=created_at.desc,id.desc&offset={max_history}",
+            headers=headers,
+            timeout=15,
+        )
+        if q_resp.status_code == 200:
+            old_ids = [str(r["id"]) for r in q_resp.json() if "id" in r]
+            if old_ids:
+                del_resp = requests.delete(
+                    f"{endpoint}?id=in.({','.join(old_ids)})",
+                    headers=headers,
+                    timeout=15,
+                )
+                if del_resp.status_code in (200, 204):
+                    print(f"[清理] 已删除 {len(old_ids)} 条旧记录，Supabase 仅保留最新 {max_history} 条。", flush=True)
+    except Exception as exc:
+        print(f"[清理警告] 历史记录裁剪失败（不影响新信号写入）: {exc}", file=sys.stderr, flush=True)
 
 
 def main() -> int:

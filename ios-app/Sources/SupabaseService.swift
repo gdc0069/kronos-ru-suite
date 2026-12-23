@@ -34,7 +34,7 @@ final class SignalStore: ObservableObject {
             statusMessage = "请点击右上角设置 Supabase URL 与 Anon Key"
             return
         }
-        guard let url = URL(string: "\(base)/rest/v1/ru_signals?select=*&order=created_at.desc&limit=20") else {
+        guard let url = URL(string: "\(base)/rest/v1/ru_signals?select=*&order=created_at.desc&limit=5") else {
             statusMessage = "Supabase URL 格式无效"
             return
         }

@@ -387,7 +387,7 @@ public class MainActivity extends Activity {
         statusText.setText("同步 Supabase 中...");
         executor.execute(() -> {
             try {
-                String json = SupabaseClient.fetchRecentSignals(url, anon, 20);
+                String json = SupabaseClient.fetchRecentSignals(url, anon, 5);
                 List<SignalModel> fetched = SignalModel.listFromJson(json);
                 sp.edit().putString(KEY_CACHE, json).apply();
                 mainHandler.post(() -> {
@@ -424,7 +424,7 @@ public class MainActivity extends Activity {
 
         kronosInfoText.setText(String.format(
                 Locale.CHINA,
-                "Kronos-mini: %s → 目标 %s（区间 %s ~ %s）",
+                "Kronos-base: %s → 目标 %s（区间 %s ~ %s）",
                 s.kronosConsensus, fmtInt(s.kronosPredClose), fmtInt(s.kronosPredLow), fmtInt(s.kronosPredHigh)
         ));
 

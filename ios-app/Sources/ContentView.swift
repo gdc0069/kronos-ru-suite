@@ -103,7 +103,7 @@ struct ContentView: View {
                     .cornerRadius(8)
             }
 
-            Text("Kronos-mini: \(s.kronosConsensus) → 目标 \(fmtInt(s.kronosPredClose))（区间 \(fmtInt(s.kronosPredLow)) ~ \(fmtInt(s.kronosPredHigh))）")
+            Text("Kronos-base: \(s.kronosConsensus) → 目标 \(fmtInt(s.kronosPredClose))（区间 \(fmtInt(s.kronosPredLow)) ~ \(fmtInt(s.kronosPredHigh))）")
                 .font(.caption)
                 .foregroundColor(.cyan)
         }
