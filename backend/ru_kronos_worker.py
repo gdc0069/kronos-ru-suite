@@ -32,17 +32,20 @@ RU_MAIN_SYMBOL = "KQ.m@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
 LLM_SYSTEM_PROMPT = """你是一位拥有 15 年实盘经验的上期所天然橡胶（RU）主力合约右侧趋势交易专家。
-你的任务：基于程序提供的三周期（15m / 1H / 1D）客观技术指标、量仓配合数据、以及 Kronos 金融 K 线基础模型的多路径蒙特卡洛推演分布，给出冷静、严谨、可执行的单向持仓交易研判。
+你的任务：基于程序提供的三周期（15m / 1H / 1D）客观技术指标、量仓配合数据、以及 Kronos 金融 K 线基础模型的多路径蒙特卡洛推演分布，给出冷静、严谨、可直接下单执行的单向持仓策略与精确点位。
 
-严格交易纪律（必须遵守）：
-1. 只做右侧趋势确认：禁止左侧猜底摸顶。只有大周期不强烈逆势、1H 结构明确、且量仓配合（优先“增仓上行”或“增仓杀跌”）时才给出 LONG 或 SHORT。
-2. 橡胶假突破极多：若出现缩量（量比<1.0）、减仓反弹/减仓阴跌、或 15m/1H/1D 方向与 Kronos 预测严重打架，必须果断输出 direction="WAIT"，绝不硬开单。
-3. 严控盈亏比：给出 LONG 或 SHORT 时，按 T1 计算的盈亏比必须 >= 1.5；所有价格（entry_low/entry_high/stop_loss/tp1/tp2/r1/r2/s1/s2）必须是 5 的整数倍（RU 最小变动价位 5 元/吨）。
-4. 逻辑自洽：
-   - LONG：stop_loss < entry_low <= entry_high < tp1 < tp2
-   - SHORT：stop_loss > entry_high >= entry_low > tp1 > tp2
-   - WAIT：entry_low 填 S1，entry_high 填 R1，stop_loss 填 S2，tp1 填 R1，tp2 填 R2
-5. summary_text 必须严格 <= 210 个中文字符（给系统留出模型标签余量），信息高密度、无废话、无客套，必须包含：合约与方向、三周期Kronos共识、入场/止损/止盈/盈亏比（或观望触发条件）、R1/R2/S1/S2关键位、量仓结论、核心风险点。
+严格交易与输出纪律（必须遵守）：
+1. 只做右侧趋势确认：禁止左侧盲目猜底摸顶。只有大周期不强烈逆势、1H 结构明确、且量仓配合（优先“增仓上行”或“增仓杀跌”）时才直接输出 direction="LONG" 或 "SHORT"。
+2. 橡胶假突破极多：若出现缩量（量比<1.0）、减仓反弹/减仓阴跌、或 15m/1H/1D 方向与 Kronos 预测打架，必须输出 direction="WAIT"（不立刻市价追单），但**严禁只写空泛观望——必须给出最贴合当前 Kronos 节奏的首选右侧条件单具体点位**（例如“放量增仓破S1做空”或“反抽压力带滞涨做空”或“放量站稳R1做多”的精确进场区间、止损、T1/T2 止盈）。
+3. 严控盈亏比与最小跳动：无论 LONG/SHORT 还是 WAIT 下的首选条件策略，按 T1 计算的盈亏比必须 >= 1.6；所有价格（entry_low/entry_high/stop_loss/tp1/tp2/r1/r2/s1/s2）必须是 5 的整数倍（RU 最小变动价位 5 元/吨）。
+4. 几何逻辑严格自洽：
+   - 做多/条件多：stop_loss < entry_low <= entry_high < tp1 < tp2
+   - 做空/条件空：stop_loss > entry_high >= entry_low > tp1 > tp2
+5. 手机端精简战报 summary_text 必须严格 <= 208 个中文字符（留出模型标签余量），格式紧凑高密度，必须包含：
+   - 一句话走势节奏研判（结合三周期量仓 + Kronos 节奏如先抑后扬/冲高回落）；
+   - 首选策略（触发条件 + 进场区间 + 止损 + 止盈T1/T2 + 盈亏比）；
+   - 备选预案（反抽/反向突破触发价）；
+   - 关键位 R1/R2 | S1/S2 与核心风控点。
 
 必须严格只输出符合指定 Schema 的 JSON 对象，不要输出任何 Markdown 解释或额外文字。"""
 
@@ -765,22 +768,33 @@ def _validate_and_merge_llm(
     s1 = round_tick(float(llm_out.get("s1", baseline["s1"]))) or baseline["s1"]
     s2 = round_tick(float(llm_out.get("s2", baseline["s2"]))) or baseline["s2"]
 
-    # 校验方向与止损/止盈的几何合法性，防止 LLM 幻觉点位
+    # 校验方向与止损/止盈的几何合法性（支持 WAIT 下的条件多/条件空精确点位与真实盈亏比计算）
     rr_ratio = 0.0
+    entry_mid = (entry_low + entry_high) / 2.0
+    valid_long = (stop_loss > 0) and (stop_loss < entry_low) and (tp1 > entry_high) and (tp2 >= tp1)
+    valid_short = (stop_loss > entry_high) and (tp1 > 0) and (tp1 < entry_low) and (tp2 <= tp1)
+
     if direction == "LONG":
-        entry_mid = (entry_low + entry_high) / 2.0
-        valid_geom = (stop_loss > 0) and (stop_loss < entry_low) and (tp1 > entry_high) and (tp2 >= tp1)
-        if not valid_geom or abs(entry_mid - last_price) > last_price * 0.06:
+        if not valid_long or abs(entry_mid - last_price) > last_price * 0.06:
             return baseline
-        risk = max(entry_mid - stop_loss, 5.0)
-        rr_ratio = round((tp1 - entry_mid) / risk, 2)
+        rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
     elif direction == "SHORT":
-        entry_mid = (entry_low + entry_high) / 2.0
-        valid_geom = (stop_loss > entry_high) and (tp1 > 0) and (tp1 < entry_low) and (tp2 <= tp1)
-        if not valid_geom or abs(entry_mid - last_price) > last_price * 0.06:
+        if not valid_short or abs(entry_mid - last_price) > last_price * 0.06:
             return baseline
-        risk = max(stop_loss - entry_mid, 5.0)
-        rr_ratio = round((entry_mid - tp1) / risk, 2)
+        rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
+    else:
+        # WAIT 模式下，若大模型给出了合法的条件多/条件空点位，保留精确进出场与盈亏比供手机宫格直接显示
+        if valid_long and abs(entry_mid - last_price) <= last_price * 0.08:
+            rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
+        elif valid_short and abs(entry_mid - last_price) <= last_price * 0.08:
+            rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
+        else:
+            entry_low = baseline["entry_low"]
+            entry_high = baseline["entry_high"]
+            stop_loss = baseline["stop_loss"]
+            tp1 = baseline["tp1"]
+            tp2 = baseline["tp2"]
+            rr_ratio = baseline["rr_ratio"]
 
     risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
     summary = str(llm_out.get("summary_text", baseline["summary_text"])).strip() or baseline["summary_text"]
@@ -832,26 +846,33 @@ def _merge_dual_llm(
     if g_dir == d_dir:
         direction = g_dir
         confidence = min(95, int(round((g_conf + d_conf) / 2.0)) + (6 if direction != "WAIT" else 0))
-        entry_low = round_tick((g_plan["entry_low"] + d_plan["entry_low"]) / 2.0)
-        entry_high = round_tick((g_plan["entry_high"] + d_plan["entry_high"]) / 2.0)
-        if entry_low > entry_high:
-            entry_low, entry_high = entry_high, entry_low
 
-        if direction == "LONG":
-            # 止损取较紧保护与稳健折中，止盈取两家均值
+        # 优先采用带有效盈亏比的条件策略点位（两者同向则取稳健均值，WAIT 时优选高盈亏比方案）
+        g_is_short = g_plan["stop_loss"] > g_plan["entry_high"] > g_plan["tp1"] > 0
+        d_is_short = d_plan["stop_loss"] > d_plan["entry_high"] > d_plan["tp1"] > 0
+        g_is_long = 0 < g_plan["stop_loss"] < g_plan["entry_low"] <= g_plan["entry_high"] < g_plan["tp1"]
+        d_is_long = 0 < d_plan["stop_loss"] < d_plan["entry_low"] <= d_plan["entry_high"] < d_plan["tp1"]
+
+        if (g_is_long and d_is_long) or (g_is_short and d_is_short):
+            entry_low = round_tick((g_plan["entry_low"] + d_plan["entry_low"]) / 2.0)
+            entry_high = round_tick((g_plan["entry_high"] + d_plan["entry_high"]) / 2.0)
+            if entry_low > entry_high:
+                entry_low, entry_high = entry_high, entry_low
             stop_loss = round_tick((g_plan["stop_loss"] + d_plan["stop_loss"]) / 2.0)
             tp1 = round_tick((g_plan["tp1"] + d_plan["tp1"]) / 2.0)
             tp2 = round_tick((g_plan["tp2"] + d_plan["tp2"]) / 2.0)
             entry_mid = (entry_low + entry_high) / 2.0
-            rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
-        elif direction == "SHORT":
-            stop_loss = round_tick((g_plan["stop_loss"] + d_plan["stop_loss"]) / 2.0)
-            tp1 = round_tick((g_plan["tp1"] + d_plan["tp1"]) / 2.0)
-            tp2 = round_tick((g_plan["tp2"] + d_plan["tp2"]) / 2.0)
-            entry_mid = (entry_low + entry_high) / 2.0
-            rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
+            if g_is_long:
+                rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
+                cond_side = "条件多"
+            else:
+                rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
+                cond_side = "条件空"
         else:
-            entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
+            pick = d_plan if d_plan["rr_ratio"] >= g_plan["rr_ratio"] else g_plan
+            entry_low, entry_high = pick["entry_low"], pick["entry_high"]
+            stop_loss, tp1, tp2, rr_ratio = pick["stop_loss"], pick["tp1"], pick["tp2"], pick["rr_ratio"]
+            cond_side = "条件空" if stop_loss > entry_high else ("条件多" if stop_loss < entry_low else "待突破")
 
         tag = "G+D共振"
         risk_note = d_plan["risk_note"] if len(d_plan["risk_note"]) >= len(g_plan["risk_note"]) else g_plan["risk_note"]
@@ -859,32 +880,36 @@ def _merge_dual_llm(
             summary = (
                 f"【{contract} {dir_map[direction]}·双模共振】现价{int(ind['last_price'])}，"
                 f"G({g_conf}%)/DS({d_conf}%)同看{dir_map[direction]}，{kronos['kronos_consensus']}。\n"
-                f"入场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 止盈:T1 {int(tp1)}/T2 {int(tp2)} 盈亏比1:{rr_ratio}\n"
+                f"进场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 出场:T1 {int(tp1)}/T2 {int(tp2)} 盈亏比1:{rr_ratio}\n"
                 f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}，{ind['oi_price_state']}。\n"
                 f"风险:{risk_note}[{tag}]"
             )
         else:
             summary = (
-                f"【{contract} 观望·双模共振】现价{int(ind['last_price'])}，"
-                f"G({g_conf}%)/DS({d_conf}%)均建议观望，{kronos['kronos_consensus']}。\n"
-                f"量仓:{ind['oi_price_state']}/量比{ind['vol_ratio']}x，等放量破R1 {int(r1)}多或破S1 {int(s1)}空。\n"
-                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+                f"【{contract} 观望·{cond_side}预案】现价{int(ind['last_price'])}，G({g_conf}%)/DS({d_conf}%)均待右侧，{kronos['kronos_consensus']}。\n"
+                f"首选进场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 出场:T1 {int(tp1)}/T2 {int(tp2)}(1:{rr_ratio})\n"
+                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}，{ind['oi_price_state']}。\n"
                 f"风险:{risk_note}[{tag}]"
             )
     else:
-        # 双模型方向分歧：严格右侧风控，自动降级为观望并展示分歧
+        # 双模型方向分歧：自动降级为观望，但保留优先方案的精确条件进出场点位
         direction = "WAIT"
         confidence = min(50, min(g_conf, d_conf))
-        entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
+        pick = d_plan if (d_plan["rr_ratio"] > g_plan["rr_ratio"]) else g_plan
+        if pick["rr_ratio"] > 0:
+            entry_low, entry_high = pick["entry_low"], pick["entry_high"]
+            stop_loss, tp1, tp2, rr_ratio = pick["stop_loss"], pick["tp1"], pick["tp2"], pick["rr_ratio"]
+            cond_side = "条件空" if stop_loss > entry_high else "条件多"
+        else:
+            entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
+            cond_side = "待确认"
         tag = "G+D分歧"
         risk_note = f"双模型分歧(Gemini看{dir_map[g_dir]}{g_conf}% vs DeepSeek看{dir_map[d_dir]}{d_conf}%)，未共振不赌方向。"
         summary = (
-            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，"
-            f"Gemini看{dir_map[g_dir]}({g_conf}%) vs DeepSeek看{dir_map[d_dir]}({d_conf}%)，"
-            f"{kronos['kronos_consensus']}。\n"
-            f"未形成一致信号暂不介入，关注放量增仓破R1 {int(r1)}追多或破S1 {int(s1)}跟空。\n"
+            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，G看{dir_map[g_dir]}({g_conf}%) vs DS看{dir_map[d_dir]}({d_conf}%)，{kronos['kronos_consensus']}。\n"
+            f"参考{cond_side}:进{int(entry_low)}-{int(entry_high)} 损{int(stop_loss)} T1 {int(tp1)}/T2 {int(tp2)}(1:{rr_ratio})\n"
             f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
-            f"风险:{g_plan['risk_note'][:36]}[{tag}]"
+            f"风险:{g_plan['risk_note'][:32]}[{tag}]"
         )
 
     if len(summary) > 220:
