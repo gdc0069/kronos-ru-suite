@@ -1176,7 +1176,7 @@ def main() -> int:
         df_1h=df_1h,
         df_1d=df_1d,
         repo_dir=os.getenv("KRONOS_REPO_DIR", str(Path(__file__).resolve().parent / "Kronos")),
-        model_id=os.getenv("KRONOS_MODEL_ID", "NeoQuasar/Kronos-small"),
+        model_id=os.getenv("KRONOS_MODEL_ID", "NeoQuasar/Kronos-base"),
         tokenizer_id=os.getenv("KRONOS_TOKENIZER_ID", "NeoQuasar/Kronos-Tokenizer-base"),
         cfg=cfg,
         mock=args.mock,
