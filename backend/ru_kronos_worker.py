@@ -530,14 +530,16 @@ def build_trade_plan(
 
 
 def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any]) -> None:
-    """直接调用 Supabase PostgREST 写入，避免安装臃肿 SDK，极省内存。"""
+    """直接调用 Supabase PostgREST 写入，自动兼容新版 sb_secret_ 与传统 service_role JWT 密钥。"""
     endpoint = f"{url.rstrip('/')}/rest/v1/ru_signals"
+    key = service_key.strip()
     headers = {
-        "apikey": service_key,
-        "Authorization": f"Bearer {service_key}",
+        "apikey": key,
         "Content-Type": "application/json",
         "Prefer": "return=minimal",
     }
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=15)
     if resp.status_code not in (200, 201, 204):
         raise RuntimeError(f"Supabase 写入失败 ({resp.status_code}): {resp.text}")

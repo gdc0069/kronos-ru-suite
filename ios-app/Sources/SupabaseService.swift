@@ -46,7 +46,9 @@ final class SignalStore: ObservableObject {
         req.httpMethod = "GET"
         req.timeoutInterval = 12
         req.setValue(anon, forHTTPHeaderField: "apikey")
-        req.setValue("Bearer \(anon)", forHTTPHeaderField: "Authorization")
+        if !anon.hasPrefix("sb_") {
+            req.setValue("Bearer \(anon)", forHTTPHeaderField: "Authorization")
+        }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {

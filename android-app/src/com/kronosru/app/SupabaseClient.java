@@ -21,8 +21,11 @@ public class SupabaseClient {
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(12000);
-        conn.setRequestProperty("apikey", anonKey.trim());
-        conn.setRequestProperty("Authorization", "Bearer " + anonKey.trim());
+        String key = anonKey.trim();
+        conn.setRequestProperty("apikey", key);
+        if (!key.startsWith("sb_")) {
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+        }
         conn.setRequestProperty("Accept", "application/json");
 
         int code = conn.getResponseCode();
