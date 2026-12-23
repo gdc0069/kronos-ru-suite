@@ -1,0 +1,46 @@
+package com.kronosru.app;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * 极简 Supabase PostgREST 客户端（原生 HttpURLConnection，无第三方网络库）
+ */
+public class SupabaseClient {
+    public static String fetchRecentSignals(String baseUrl, String anonKey, int limit) throws Exception {
+        String cleanUrl = baseUrl.trim();
+        while (cleanUrl.endsWith("/")) {
+            cleanUrl = cleanUrl.substring(0, cleanUrl.length() - 1);
+        }
+        String endpoint = cleanUrl + "/rest/v1/ru_signals?select=*&order=created_at.desc&limit=" + limit;
+        HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(12000);
+        conn.setRequestProperty("apikey", anonKey.trim());
+        conn.setRequestProperty("Authorization", "Bearer " + anonKey.trim());
+        conn.setRequestProperty("Accept", "application/json");
+
+        int code = conn.getResponseCode();
+        InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (stream != null) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+            }
+        }
+        conn.disconnect();
+
+        if (code < 200 || code >= 300) {
+            throw new RuntimeException("HTTP " + code + ": " + sb.toString());
+        }
+        return sb.toString();
+    }
+}

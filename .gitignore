@@ -1,0 +1,11 @@
+backend/.env
+backend/venv/
+backend/Kronos/
+backend/worker.log
+backend/__pycache__/
+android-app/build/
+ios-app/build/
+ios-app/Payload/
+ios-app/*.xcodeproj/
+ios-app/*.ipa
+.DS_Store

@@ -1,0 +1,9 @@
+tqsdk>=3.7.0
+pandas>=2.0.0
+numpy>=1.24.0
+requests>=2.31.0
+python-dotenv>=1.0.1
+huggingface_hub>=0.24.0
+einops>=0.7.0
+safetensors>=0.4.0
+tqdm>=4.66.0

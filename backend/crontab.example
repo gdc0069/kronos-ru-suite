@@ -1,0 +1,15 @@
+# 上期所天然橡胶（RU）主力合约精准调度（北京时间 Asia/Shanghai）
+# 交易时间：日盘 09:00-10:15, 10:30-11:30, 13:30-15:00 | 夜盘 21:00-23:00
+# 使用方式：运行 crontab -e，把下面路径替换为实际部署目录后粘贴
+
+# 日盘 1H 收线后 1 分钟巡检（仅右侧异动时触发 Kronos-mini）
+1 10,11,14 * * 1-5 /home/YOUR_USER/kronos-ru-suite/backend/run.sh --mode intraday
+
+# 日盘收盘复盘（强制运行 Kronos-mini 推演 + 写入 Supabase）
+5 15 * * 1-5 /home/YOUR_USER/kronos-ru-suite/backend/run.sh --mode review
+
+# 夜盘 1H 收线巡检
+1 22 * * 1-5 /home/YOUR_USER/kronos-ru-suite/backend/run.sh --mode intraday
+
+# 夜盘收盘复盘（强制运行 Kronos-mini 推演 + 写入 Supabase）
+5 23 * * 1-5 /home/YOUR_USER/kronos-ru-suite/backend/run.sh --mode review

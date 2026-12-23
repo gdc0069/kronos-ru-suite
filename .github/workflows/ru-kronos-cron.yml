@@ -1,0 +1,107 @@
+name: Kronos RU 定时云端推演（零绑卡免费方案）
+
+on:
+  schedule:
+    # 均为 UTC 时间（北京时间 -8 小时），周一至周五精准对齐上期所橡胶交易时段
+    # 日盘 1H 巡检：北京时间 10:01, 11:01, 14:01
+    - cron: '1 2,3,6 * * 1-5'
+    # 日盘收盘复盘：北京时间 15:05
+    - cron: '5 7 * * 1-5'
+    # 夜盘 1H 巡检：北京时间 22:01
+    - cron: '1 14 * * 1-5'
+    # 夜盘收盘复盘：北京时间 23:05
+    - cron: '5 15 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式'
+        required: true
+        default: 'review'
+        type: choice
+        options:
+          - review
+          - intraday
+          - manual
+      force:
+        description: '忽略初筛，强制运行 Kronos 并写入 Supabase'
+        required: true
+        default: true
+        type: boolean
+      model_tier:
+        description: 'Kronos 模型规格（GitHub Runner 拥有 16GB 内存，可直接跑 small）'
+        required: true
+        default: 'small'
+        type: choice
+        options:
+          - small
+          - mini
+
+jobs:
+  run-kronos-ru:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'backend/requirements.txt'
+
+      - name: Cache Hugging Face Kronos weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-kronos-${{ inputs.model_tier || 'small' }}-v1
+
+      - name: Install CPU PyTorch & dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r backend/requirements.txt
+
+      - name: Clone official Kronos repository
+        run: |
+          git clone --depth 1 https://github.com/shiyu-coder/Kronos.git backend/Kronos
+
+      - name: Run RU Kronos Worker & Sync to Supabase
+        env:
+          TQ_USER: ${{ secrets.TQ_USER }}
+          TQ_PASS: ${{ secrets.TQ_PASS }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          KRONOS_REPO_DIR: ${{ github.workspace }}/backend/Kronos
+          MODEL_TIER: ${{ inputs.model_tier || 'small' }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$MODEL_TIER" = "mini" ]; then
+            export KRONOS_MODEL_ID="NeoQuasar/Kronos-mini"
+            export KRONOS_TOKENIZER_ID="NeoQuasar/Kronos-Tokenizer-2k"
+          else
+            export KRONOS_MODEL_ID="NeoQuasar/Kronos-small"
+            export KRONOS_TOKENIZER_ID="NeoQuasar/Kronos-Tokenizer-base"
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="${INPUT_MODE:-review}"
+            FORCE_FLAG=""
+            if [ "$INPUT_FORCE" = "true" ]; then
+              FORCE_FLAG="--force"
+            fi
+          else
+            # 15:05 (UTC 07:05) 和 23:05 (UTC 15:05) 走收盘强制复盘，其余走盘中右侧异动巡检
+            if [ "$SCHEDULE_CRON" = "5 7 * * 1-5" ] || [ "$SCHEDULE_CRON" = "5 15 * * 1-5" ]; then
+              MODE="review"
+              FORCE_FLAG="--force"
+            else
+              MODE="intraday"
+              FORCE_FLAG=""
+            fi
+          fi
+
+          python3 backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG
