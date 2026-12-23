@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -811,6 +812,103 @@ def _validate_and_merge_llm(
     }
 
 
+def _merge_dual_llm(
+    g_plan: Dict[str, Any],
+    d_plan: Dict[str, Any],
+    contract: str,
+    ind: Dict[str, Any],
+    kronos: Dict[str, Any],
+) -> Dict[str, Any]:
+    """融合 Gemini 与 DeepSeek 双模型独立研判：同向取共振，分歧强制转观望防假突破。"""
+    dir_map = {"LONG": "多", "SHORT": "空", "WAIT": "观望"}
+    g_dir, d_dir = g_plan["direction"], d_plan["direction"]
+    g_conf, d_conf = g_plan["confidence"], d_plan["confidence"]
+
+    r1 = round_tick((g_plan["r1"] + d_plan["r1"]) / 2.0)
+    r2 = round_tick((g_plan["r2"] + d_plan["r2"]) / 2.0)
+    s1 = round_tick((g_plan["s1"] + d_plan["s1"]) / 2.0)
+    s2 = round_tick((g_plan["s2"] + d_plan["s2"]) / 2.0)
+
+    if g_dir == d_dir:
+        direction = g_dir
+        confidence = min(95, int(round((g_conf + d_conf) / 2.0)) + (6 if direction != "WAIT" else 0))
+        entry_low = round_tick((g_plan["entry_low"] + d_plan["entry_low"]) / 2.0)
+        entry_high = round_tick((g_plan["entry_high"] + d_plan["entry_high"]) / 2.0)
+        if entry_low > entry_high:
+            entry_low, entry_high = entry_high, entry_low
+
+        if direction == "LONG":
+            # 止损取较紧保护与稳健折中，止盈取两家均值
+            stop_loss = round_tick((g_plan["stop_loss"] + d_plan["stop_loss"]) / 2.0)
+            tp1 = round_tick((g_plan["tp1"] + d_plan["tp1"]) / 2.0)
+            tp2 = round_tick((g_plan["tp2"] + d_plan["tp2"]) / 2.0)
+            entry_mid = (entry_low + entry_high) / 2.0
+            rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
+        elif direction == "SHORT":
+            stop_loss = round_tick((g_plan["stop_loss"] + d_plan["stop_loss"]) / 2.0)
+            tp1 = round_tick((g_plan["tp1"] + d_plan["tp1"]) / 2.0)
+            tp2 = round_tick((g_plan["tp2"] + d_plan["tp2"]) / 2.0)
+            entry_mid = (entry_low + entry_high) / 2.0
+            rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
+        else:
+            entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
+
+        tag = "G+D共振"
+        risk_note = d_plan["risk_note"] if len(d_plan["risk_note"]) >= len(g_plan["risk_note"]) else g_plan["risk_note"]
+        if direction in ("LONG", "SHORT"):
+            summary = (
+                f"【{contract} {dir_map[direction]}·双模共振】现价{int(ind['last_price'])}，"
+                f"G({g_conf}%)/DS({d_conf}%)同看{dir_map[direction]}，{kronos['kronos_consensus']}。\n"
+                f"入场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 止盈:T1 {int(tp1)}/T2 {int(tp2)} 盈亏比1:{rr_ratio}\n"
+                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}，{ind['oi_price_state']}。\n"
+                f"风险:{risk_note}[{tag}]"
+            )
+        else:
+            summary = (
+                f"【{contract} 观望·双模共振】现价{int(ind['last_price'])}，"
+                f"G({g_conf}%)/DS({d_conf}%)均建议观望，{kronos['kronos_consensus']}。\n"
+                f"量仓:{ind['oi_price_state']}/量比{ind['vol_ratio']}x，等放量破R1 {int(r1)}多或破S1 {int(s1)}空。\n"
+                f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+                f"风险:{risk_note}[{tag}]"
+            )
+    else:
+        # 双模型方向分歧：严格右侧风控，自动降级为观望并展示分歧
+        direction = "WAIT"
+        confidence = min(50, min(g_conf, d_conf))
+        entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
+        tag = "G+D分歧"
+        risk_note = f"双模型分歧(Gemini看{dir_map[g_dir]}{g_conf}% vs DeepSeek看{dir_map[d_dir]}{d_conf}%)，未共振不赌方向。"
+        summary = (
+            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，"
+            f"Gemini看{dir_map[g_dir]}({g_conf}%) vs DeepSeek看{dir_map[d_dir]}({d_conf}%)，"
+            f"{kronos['kronos_consensus']}。\n"
+            f"未形成一致信号暂不介入，关注放量增仓破R1 {int(r1)}追多或破S1 {int(s1)}跟空。\n"
+            f"关键位:R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
+            f"风险:{g_plan['risk_note'][:36]}[{tag}]"
+        )
+
+    if len(summary) > 220:
+        summary = summary[: 220 - len(tag) - 3] + "…[" + tag + "]"
+
+    return {
+        "direction": direction,
+        "confidence": confidence,
+        "entry_low": entry_low,
+        "entry_high": entry_high,
+        "stop_loss": stop_loss,
+        "tp1": tp1,
+        "tp2": tp2,
+        "rr_ratio": rr_ratio,
+        "r1": r1,
+        "r2": r2,
+        "s1": s1,
+        "s2": s2,
+        "risk_note": risk_note[:80],
+        "summary_text": summary,
+        "llm_tag": tag,
+    }
+
+
 def run_llm_synthesis(
     contract: str,
     mode: str,
@@ -819,7 +917,7 @@ def run_llm_synthesis(
     baseline: Dict[str, Any],
     provider: str,
 ) -> Dict[str, Any]:
-    """根据配置自动调用 Gemini / DeepSeek 精研盘面，失败自动回退。"""
+    """支持 dual(双模型并行交叉研判)、auto(自动回退)、gemini、deepseek、none。"""
     if provider == "none":
         return baseline
 
@@ -831,7 +929,6 @@ def run_llm_synthesis(
     ds_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip()
     ds_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip()
 
-    # 组装高密度结构化研判上下文
     context_payload = {
         "contract": contract,
         "mode": mode,
@@ -860,31 +957,74 @@ def run_llm_synthesis(
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
-    attempts: List[Tuple[str, Any]] = []
-    if provider in ("auto", "gemini") and gemini_key:
-        attempts.append((f"Gemini:{gemini_model}", lambda: _call_gemini(gemini_key, gemini_model, user_prompt)))
-        if gemini_fb and gemini_fb != gemini_model:
-            attempts.append((f"Gemini:{gemini_fb}", lambda: _call_gemini(gemini_key, gemini_fb, user_prompt)))
-    if provider in ("auto", "deepseek") and ds_key:
-        attempts.append((f"DeepSeek:{ds_model}", lambda: _call_deepseek(ds_key, ds_url, ds_model, user_prompt)))
+    def _run_gemini_chain() -> Optional[Dict[str, Any]]:
+        if not gemini_key:
+            return None
+        models = [gemini_model] + ([gemini_fb] if gemini_fb and gemini_fb != gemini_model else [])
+        for m in models:
+            try:
+                print(f"[LLM] 调用 Gemini:{m}...", flush=True)
+                raw = _call_gemini(gemini_key, m, user_prompt)
+                plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini")
+                print(
+                    f"[LLM Gemini 原始研判] 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
+                    flush=True,
+                )
+                return plan
+            except Exception as exc:
+                print(f"[LLM 警告] Gemini:{m} 失败: {exc}", file=sys.stderr, flush=True)
+        return None
 
-    if not attempts:
-        print("[LLM] 未配置 GEMINI_API_KEY 或 DEEPSEEK_API_KEY，使用本地多周期量化规则输出。")
-        return baseline
-
-    for label, fn in attempts:
+    def _run_deepseek_once() -> Optional[Dict[str, Any]]:
+        if not ds_key:
+            return None
         try:
-            print(f"[LLM] 正在调用 {label} 进行多周期深度研判...")
-            llm_out = fn()
-            short_tag = "Gemini" if label.startswith("Gemini") else "DeepSeek"
-            merged = _validate_and_merge_llm(llm_out, baseline, ind["last_price"], short_tag)
-            print(f"[LLM] {label} 研判成功 -> 方向={merged['direction']} 置信度={merged['confidence']}%")
-            return merged
+            print(f"[LLM] 调用 DeepSeek:{ds_model}...", flush=True)
+            raw = _call_deepseek(ds_key, ds_url, ds_model, user_prompt)
+            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "DeepSeek")
+            print(
+                f"[LLM DeepSeek 原始研判] 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
+                flush=True,
+            )
+            return plan
         except Exception as exc:
-            print(f"[LLM 警告] {label} 调用失败，尝试回退: {exc}", file=sys.stderr)
+            print(f"[LLM 警告] DeepSeek:{ds_model} 失败: {exc}", file=sys.stderr, flush=True)
+            return None
 
-    print("[LLM] 全部大模型调用失败，已自动安全降级至本地多周期量化规则。")
-    return baseline
+    if provider == "dual":
+        if gemini_key and ds_key:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fg = pool.submit(_run_gemini_chain)
+                fd = pool.submit(_run_deepseek_once)
+                g_plan = fg.result()
+                d_plan = fd.result()
+            if g_plan and d_plan:
+                merged = _merge_dual_llm(g_plan, d_plan, contract, ind, kronos)
+                print(
+                    f"[LLM 双模合成] {merged['llm_tag']} -> 方向={merged['direction']}({merged['confidence']}%)",
+                    flush=True,
+                )
+                return merged
+            if g_plan:
+                return g_plan
+            if d_plan:
+                return d_plan
+            return baseline
+        elif ds_key:
+            return _run_deepseek_once() or baseline
+        elif gemini_key:
+            return _run_gemini_chain() or baseline
+        else:
+            print("[LLM] 未配置 GEMINI_API_KEY 或 DEEPSEEK_API_KEY，使用本地多周期量化规则。", flush=True)
+            return baseline
+
+    if provider == "deepseek":
+        return _run_deepseek_once() or baseline
+    if provider == "gemini":
+        return _run_gemini_chain() or baseline
+
+    # auto 模式：优先 Gemini，失败回退 DeepSeek
+    return _run_gemini_chain() or _run_deepseek_once() or baseline
 
 
 def build_final_record(
@@ -955,7 +1095,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="仅打印结果，不写入 Supabase")
     parser.add_argument(
         "--llm",
-        choices=["auto", "gemini", "deepseek", "none"],
+        choices=["dual", "auto", "gemini", "deepseek", "none"],
         default=None,
         help="覆盖环境变量 LLM_PROVIDER",
     )
@@ -1018,7 +1158,7 @@ def main() -> int:
     )
 
     baseline = build_rule_baseline(contract, args.mode, ind, kronos)
-    llm_provider = args.llm or os.getenv("LLM_PROVIDER", "auto").strip().lower()
+    llm_provider = args.llm or os.getenv("LLM_PROVIDER", "dual").strip().lower()
     final_plan = run_llm_synthesis(contract, args.mode, ind, kronos, baseline, llm_provider)
 
     record = build_final_record(contract, args.mode, ind, kronos, final_plan)
