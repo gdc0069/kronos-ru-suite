@@ -1,40 +1,37 @@
 name: Kronos RU 定时云端推演（Kronos-base 102M + Gemini）
 
 on:
-  schedule:
-    # 均为 UTC 时间（北京时间 -8 小时），周一至周五精准对齐上期所橡胶交易时段
-    # 日盘 1H 巡检：北京时间 10:01, 11:01, 14:01
-    - cron: '1 2,3,6 * * 1-5'
-    # 日盘收盘复盘：北京时间 15:05
-    - cron: '5 7 * * 1-5'
-    # 夜盘 1H 巡检：北京时间 22:01
-    - cron: '1 14 * * 1-5'
-    # 夜盘收盘复盘：北京时间 23:05
-    - cron: '5 15 * * 1-5'
+  # 已停用 GitHub 原生 schedule（存在数小时延迟与丢单问题），
+  # 改由外部定时服务（cron-job.org / Cloudflare Workers）调用 workflow_dispatch API 准点触发。
   workflow_dispatch:
     inputs:
       mode:
-        description: '运行模式'
-        required: true
-        default: 'review'
+        description: '运行模式（auto 按北京时间自动区分盘中 intraday 与 15:05/23:05 收盘复盘 review）'
+        required: false
+        default: 'auto'
         type: choice
         options:
+          - auto
           - review
           - intraday
           - manual
       force:
         description: '忽略初筛，强制运行三周期 Kronos-base 并写入 Supabase'
-        required: true
+        required: false
         default: true
         type: boolean
       gemini_model:
         description: 'Gemini 研判模型（flash-lite 2秒极速 / helium 更深度）'
-        required: true
+        required: false
         default: 'gemini-3.5-flash-lite'
         type: choice
         options:
           - gemini-3.5-flash-lite
           - gemini-helium
+
+concurrency:
+  group: kronos-ru-cron
+  cancel-in-progress: false
 
 jobs:
   run-kronos-ru:
@@ -99,24 +96,33 @@ jobs:
           TEMPERATURE: "0.75"
           TOP_P: "0.9"
           EVENT_NAME: ${{ github.event_name }}
-          SCHEDULE_CRON: ${{ github.event.schedule }}
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_FORCE: ${{ inputs.force }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            MODE="${INPUT_MODE:-review}"
-            FORCE_FLAG=""
-            if [ "$INPUT_FORCE" = "true" ]; then
-              FORCE_FLAG="--force"
-            fi
-          else
-            if [ "$SCHEDULE_CRON" = "5 7 * * 1-5" ] || [ "$SCHEDULE_CRON" = "5 15 * * 1-5" ]; then
+          BJ_HM=$(TZ="Asia/Shanghai" date +%H%M)
+          BJ_HM_NUM=$((10#$BJ_HM))
+          REQ_MODE="${INPUT_MODE:-auto}"
+
+          if [ "$REQ_MODE" = "auto" ]; then
+            if { [ "$BJ_HM_NUM" -ge 1455 ] && [ "$BJ_HM_NUM" -le 1545 ]; } || { [ "$BJ_HM_NUM" -ge 2255 ] && [ "$BJ_HM_NUM" -le 2345 ]; }; then
               MODE="review"
               FORCE_FLAG="--force"
             else
               MODE="intraday"
+              if [ "$INPUT_FORCE" = "false" ]; then
+                FORCE_FLAG=""
+              else
+                FORCE_FLAG="--force"
+              fi
+            fi
+          else
+            MODE="$REQ_MODE"
+            if [ "$INPUT_FORCE" = "false" ]; then
               FORCE_FLAG=""
+            else
+              FORCE_FLAG="--force"
             fi
           fi
 
+          echo "[Dispatch] 北京时间=$BJ_HM | 请求模式=$REQ_MODE -> 实际执行: --mode $MODE $FORCE_FLAG"
           backend/venv/bin/python backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG
