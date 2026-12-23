@@ -33,7 +33,7 @@ struct ForecastChartView: View {
             let n = closes.count
             let stepX = plotW / CGFloat(max(1, n - 1))
 
-            func yPos(_ value: Double) -> CGFloat {
+            let yPos: (Double) -> CGFloat = { value in
                 padT + CGFloat((maxV - value) / range) * plotH
             }
 
