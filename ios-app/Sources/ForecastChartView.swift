@@ -101,6 +101,7 @@ struct ForecastChartView: View {
                     }
                     .stroke(lineColor, lineWidth: 2.2)
 
+                    let labelStride = max(1, (n - 1) / 4)
                     ForEach(0..<n, id: \.self) { i in
                         let x = padL + CGFloat(i) * stepX
                         let y = yPos(closes[i])
@@ -109,7 +110,7 @@ struct ForecastChartView: View {
                             .frame(width: (i == 0 || i == n - 1) ? 7 : 4, height: (i == 0 || i == n - 1) ? 7 : 4)
                             .position(x: x, y: y)
 
-                        if i == 0 || i == n - 1 || i % 2 == 0 {
+                        if i == 0 || i == n - 1 || (i % labelStride == 0 && (n - 1 - i) >= labelStride / 2) {
                             Text(i == 0 ? "现" : "+\(i)H")
                                 .font(.system(size: 10))
                                 .foregroundColor(.gray)

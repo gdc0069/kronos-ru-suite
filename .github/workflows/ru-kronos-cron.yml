@@ -1,4 +1,4 @@
-name: Kronos RU 定时云端推演（零绑卡免费方案）
+name: Kronos RU 定时云端推演（V2 多周期 + 大模型研判）
 
 on:
   schedule:
@@ -23,23 +23,34 @@ on:
           - intraday
           - manual
       force:
-        description: '忽略初筛，强制运行 Kronos 并写入 Supabase'
+        description: '忽略初筛，强制运行三周期 Kronos 并写入 Supabase'
         required: true
         default: true
         type: boolean
       model_tier:
-        description: 'Kronos 模型规格（GitHub Runner 拥有 16GB 内存，可直接跑 small）'
+        description: 'Kronos 模型规格（small 均衡快速 / base 102M 最高精度）'
         required: true
         default: 'small'
         type: choice
         options:
           - small
+          - base
           - mini
+      llm_provider:
+        description: '大模型研判引擎（auto=优先Gemini自动回退DeepSeek）'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - gemini
+          - deepseek
+          - none
 
 jobs:
   run-kronos-ru:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
-          key: hf-kronos-${{ inputs.model_tier || 'small' }}-v1
+          key: hf-kronos-${{ inputs.model_tier || 'small' }}-v2
 
       - name: Install CPU PyTorch & dependencies
         run: |
@@ -66,13 +77,30 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/shiyu-coder/Kronos.git backend/Kronos
 
-      - name: Run RU Kronos Worker & Sync to Supabase
+      - name: Run V2 Multi-Timeframe Kronos + LLM & Sync to Supabase
         env:
           TQ_USER: ${{ secrets.TQ_USER }}
           TQ_PASS: ${{ secrets.TQ_PASS }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          LLM_PROVIDER: ${{ inputs.llm_provider || 'auto' }}
+          GEMINI_MODEL: gemini-helium
+          GEMINI_FALLBACK_MODEL: gemini-3.5-flash-lite
+          DEEPSEEK_MODEL: deepseek-chat
           KRONOS_REPO_DIR: ${{ github.workspace }}/backend/Kronos
+          LOOKBACK_1H: "480"
+          PRED_LEN_1H: "16"
+          SAMPLES_1H: "7"
+          LOOKBACK_15M: "360"
+          PRED_LEN_15M: "16"
+          SAMPLES_15M: "5"
+          LOOKBACK_1D: "100"
+          PRED_LEN_1D: "5"
+          SAMPLES_1D: "5"
+          TEMPERATURE: "0.75"
+          TOP_P: "0.9"
           MODEL_TIER: ${{ inputs.model_tier || 'small' }}
           EVENT_NAME: ${{ github.event_name }}
           SCHEDULE_CRON: ${{ github.event.schedule }}
@@ -82,6 +110,9 @@ jobs:
           if [ "$MODEL_TIER" = "mini" ]; then
             export KRONOS_MODEL_ID="NeoQuasar/Kronos-mini"
             export KRONOS_TOKENIZER_ID="NeoQuasar/Kronos-Tokenizer-2k"
+          elif [ "$MODEL_TIER" = "base" ]; then
+            export KRONOS_MODEL_ID="NeoQuasar/Kronos-base"
+            export KRONOS_TOKENIZER_ID="NeoQuasar/Kronos-Tokenizer-base"
           else
             export KRONOS_MODEL_ID="NeoQuasar/Kronos-small"
             export KRONOS_TOKENIZER_ID="NeoQuasar/Kronos-Tokenizer-base"

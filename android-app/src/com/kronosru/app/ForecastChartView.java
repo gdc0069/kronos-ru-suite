@@ -167,14 +167,15 @@ public class ForecastChartView extends View {
         }
         canvas.drawPath(curve, linePaint);
 
-        // 节点与底部步数标签
+        // 节点与底部步数标签（自适应步长，兼容 8H / 16H 预测轨不重叠）
+        int labelStride = Math.max(1, (n - 1) / 4);
         for (int i = 0; i < n; i++) {
             float x = padL + i * stepX;
             float y = padT + (float) ((maxV - closes.get(i)) / fSpan * plotH);
             canvas.drawCircle(x, y, (i == 0 || i == n - 1) ? 3.5f * d : 2f * d, dotPaint);
-            if (i == 0 || i == n - 1 || i % 2 == 0) {
+            if (i == 0 || i == n - 1 || (i % labelStride == 0 && (n - 1 - i) >= labelStride / 2)) {
                 String lbl = (i == 0) ? "现" : ("+" + i + "H");
-                canvas.drawText(lbl, x - 10f * d, h - 6f * d, textPaint);
+                canvas.drawText(lbl, x - 11f * d, h - 6f * d, textPaint);
             }
         }
     }

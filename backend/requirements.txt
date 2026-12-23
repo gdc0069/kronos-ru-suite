@@ -7,3 +7,4 @@ huggingface_hub>=0.24.0
 einops>=0.7.0
 safetensors>=0.4.0
 tqdm>=4.66.0
+google-genai>=3.8.0
