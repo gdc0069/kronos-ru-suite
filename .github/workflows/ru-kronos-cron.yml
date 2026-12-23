@@ -1,4 +1,4 @@
-name: Kronos RU 定时云端推演（V2 多周期 + 大模型研判）
+name: Kronos RU 定时云端推演（V2 极速双模版）
 
 on:
   schedule:
@@ -37,7 +37,7 @@ on:
           - base
           - mini
       llm_provider:
-        description: '大模型研判引擎（dual=Gemini+DeepSeek并行双模共振）'
+        description: '大模型研判引擎（dual=Gemini极速版+DeepSeek并行双模共振）'
         required: true
         default: 'dual'
         type: choice
@@ -51,7 +51,7 @@ on:
 jobs:
   run-kronos-ru:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,8 +60,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: 'backend/requirements.txt'
+
+      - name: Cache Python venv & Kronos repo
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: |
+            backend/venv
+            backend/Kronos
+          key: venv-kronos-py311-${{ hashFiles('backend/requirements.txt') }}-v1
 
       - name: Cache Hugging Face Kronos weights
         uses: actions/cache@v4
@@ -69,16 +76,16 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-kronos-${{ inputs.model_tier || 'small' }}-v2
 
-      - name: Install CPU PyTorch & dependencies
+      - name: Build venv & clone Kronos (only on cache miss)
+        if: steps.cache-venv.outputs.cache-hit != 'true'
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r backend/requirements.txt
-
-      - name: Clone official Kronos repository
-        run: |
+          python3 -m venv backend/venv
+          backend/venv/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          backend/venv/bin/pip install --no-cache-dir -r backend/requirements.txt
+          rm -rf backend/Kronos
           git clone --depth 1 https://github.com/shiyu-coder/Kronos.git backend/Kronos
 
-      - name: Run V2 Multi-Timeframe Kronos + LLM & Sync to Supabase
+      - name: Run V2 Multi-Timeframe Kronos + Fast Dual-LLM & Sync to Supabase
         env:
           TQ_USER: ${{ secrets.TQ_USER }}
           TQ_PASS: ${{ secrets.TQ_PASS }}
@@ -87,8 +94,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           LLM_PROVIDER: ${{ inputs.llm_provider || 'dual' }}
-          GEMINI_MODEL: gemini-helium
-          GEMINI_FALLBACK_MODEL: gemini-3.5-flash-lite
+          GEMINI_MODEL: gemini-3.5-flash-lite
+          GEMINI_FALLBACK_MODEL: gemini-helium
           DEEPSEEK_MODEL: deepseek-chat
           KRONOS_REPO_DIR: ${{ github.workspace }}/backend/Kronos
           PYTHONUNBUFFERED: "1"
@@ -127,7 +134,6 @@ jobs:
               FORCE_FLAG="--force"
             fi
           else
-            # 15:05 (UTC 07:05) 和 23:05 (UTC 15:05) 走收盘强制复盘，其余走盘中右侧异动巡检
             if [ "$SCHEDULE_CRON" = "5 7 * * 1-5" ] || [ "$SCHEDULE_CRON" = "5 15 * * 1-5" ]; then
               MODE="review"
               FORCE_FLAG="--force"
@@ -137,4 +143,4 @@ jobs:
             fi
           fi
 
-          python3 backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG
+          backend/venv/bin/python backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG

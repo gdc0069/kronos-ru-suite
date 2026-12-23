@@ -947,8 +947,8 @@ def run_llm_synthesis(
         return baseline
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-helium").strip()
-    gemini_fb = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+    gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    gemini_fb = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-helium").strip()
 
     ds_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     ds_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip()
