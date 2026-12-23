@@ -1,4 +1,4 @@
-name: Kronos RU 定时云端推演（Kronos-base 102M + 双模共振）
+name: Kronos RU 定时云端推演（Kronos-base 102M + Gemini）
 
 on:
   schedule:
@@ -27,17 +27,14 @@ on:
         required: true
         default: true
         type: boolean
-      llm_provider:
-        description: '大模型研判引擎（dual=Gemini极速版+DeepSeek并行双模共振）'
+      gemini_model:
+        description: 'Gemini 研判模型（flash-lite 2秒极速 / helium 更深度）'
         required: true
-        default: 'dual'
+        default: 'gemini-3.5-flash-lite'
         type: choice
         options:
-          - dual
-          - deepseek
-          - gemini
-          - auto
-          - none
+          - gemini-3.5-flash-lite
+          - gemini-helium
 
 jobs:
   run-kronos-ru:
@@ -76,18 +73,16 @@ jobs:
           rm -rf backend/Kronos
           git clone --depth 1 https://github.com/shiyu-coder/Kronos.git backend/Kronos
 
-      - name: Run Kronos-base (102M) Multi-Timeframe + Dual-LLM & Sync to Supabase
+      - name: Run Kronos-base (102M) Multi-Timeframe + Gemini & Sync to Supabase
         env:
           TQ_USER: ${{ secrets.TQ_USER }}
           TQ_PASS: ${{ secrets.TQ_PASS }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          LLM_PROVIDER: ${{ inputs.llm_provider || 'dual' }}
-          GEMINI_MODEL: gemini-3.5-flash-lite
+          LLM_PROVIDER: gemini
+          GEMINI_MODEL: ${{ inputs.gemini_model || 'gemini-3.5-flash-lite' }}
           GEMINI_FALLBACK_MODEL: gemini-helium
-          DEEPSEEK_MODEL: deepseek-chat
           KRONOS_REPO_DIR: ${{ github.workspace }}/backend/Kronos
           KRONOS_MODEL_ID: NeoQuasar/Kronos-base
           KRONOS_TOKENIZER_ID: NeoQuasar/Kronos-Tokenizer-base

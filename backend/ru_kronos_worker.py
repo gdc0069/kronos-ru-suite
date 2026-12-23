@@ -960,7 +960,7 @@ def run_llm_synthesis(
     baseline: Dict[str, Any],
     provider: str,
 ) -> Dict[str, Any]:
-    """支持 dual(双模型并行交叉研判)、auto(自动回退)、gemini、deepseek、none。"""
+    """纯 Gemini 研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium，不再调用 DeepSeek）。"""
     if provider == "none":
         return baseline
 
@@ -968,9 +968,9 @@ def run_llm_synthesis(
     gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     gemini_fb = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-helium").strip()
 
-    ds_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    ds_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip()
-    ds_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip()
+    if not gemini_key:
+        print("[LLM] 未配置 GEMINI_API_KEY，已安全降级为本地多周期量化规则。", flush=True)
+        return baseline
 
     context_payload = {
         "contract": contract,
@@ -996,78 +996,26 @@ def run_llm_synthesis(
         },
     }
     user_prompt = (
-        "请对以下上期所天然橡胶主力（RU）三周期实时指标与 Kronos 蒙特卡洛预测分布做专业研判：\n"
+        "请对以下上期所天然橡胶主力（RU）三周期实时指标与 Kronos-base 蒙特卡洛预测分布做专业研判：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
-    def _run_gemini_chain() -> Optional[Dict[str, Any]]:
-        if not gemini_key:
-            return None
-        models = [gemini_model] + ([gemini_fb] if gemini_fb and gemini_fb != gemini_model else [])
-        for m in models:
-            try:
-                print(f"[LLM] 调用 Gemini:{m}...", flush=True)
-                raw = _call_gemini(gemini_key, m, user_prompt)
-                plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini")
-                print(
-                    f"[LLM Gemini 原始研判] 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
-                    flush=True,
-                )
-                return plan
-            except Exception as exc:
-                print(f"[LLM 警告] Gemini:{m} 失败: {exc}", file=sys.stderr, flush=True)
-        return None
-
-    def _run_deepseek_once() -> Optional[Dict[str, Any]]:
-        if not ds_key:
-            return None
+    models = [gemini_model] + ([gemini_fb] if gemini_fb and gemini_fb != gemini_model else [])
+    for m in models:
         try:
-            print(f"[LLM] 调用 DeepSeek:{ds_model}...", flush=True)
-            raw = _call_deepseek(ds_key, ds_url, ds_model, user_prompt)
-            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "DeepSeek")
+            print(f"[LLM] 调用 Gemini:{m}...", flush=True)
+            raw = _call_gemini(gemini_key, m, user_prompt)
+            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini")
             print(
-                f"[LLM DeepSeek 原始研判] 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
+                f"[LLM Gemini 研判成功] 模型={m} 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
                 flush=True,
             )
             return plan
         except Exception as exc:
-            print(f"[LLM 警告] DeepSeek:{ds_model} 失败: {exc}", file=sys.stderr, flush=True)
-            return None
+            print(f"[LLM 警告] Gemini:{m} 失败: {exc}", file=sys.stderr, flush=True)
 
-    if provider == "dual":
-        if gemini_key and ds_key:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                fg = pool.submit(_run_gemini_chain)
-                fd = pool.submit(_run_deepseek_once)
-                g_plan = fg.result()
-                d_plan = fd.result()
-            if g_plan and d_plan:
-                merged = _merge_dual_llm(g_plan, d_plan, contract, ind, kronos)
-                print(
-                    f"[LLM 双模合成] {merged['llm_tag']} -> 方向={merged['direction']}({merged['confidence']}%)",
-                    flush=True,
-                )
-                return merged
-            if g_plan:
-                return g_plan
-            if d_plan:
-                return d_plan
-            return baseline
-        elif ds_key:
-            return _run_deepseek_once() or baseline
-        elif gemini_key:
-            return _run_gemini_chain() or baseline
-        else:
-            print("[LLM] 未配置 GEMINI_API_KEY 或 DEEPSEEK_API_KEY，使用本地多周期量化规则。", flush=True)
-            return baseline
-
-    if provider == "deepseek":
-        return _run_deepseek_once() or baseline
-    if provider == "gemini":
-        return _run_gemini_chain() or baseline
-
-    # auto 模式：优先 Gemini，失败回退 DeepSeek
-    return _run_gemini_chain() or _run_deepseek_once() or baseline
+    print("[LLM] Gemini 调用全部失败，已安全降级为本地多周期量化规则。", flush=True)
+    return baseline
 
 
 def build_final_record(
@@ -1159,9 +1107,9 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="仅打印结果，不写入 Supabase")
     parser.add_argument(
         "--llm",
-        choices=["dual", "auto", "gemini", "deepseek", "none"],
+        choices=["gemini", "none"],
         default=None,
-        help="覆盖环境变量 LLM_PROVIDER",
+        help="覆盖环境变量 LLM_PROVIDER（仅支持 gemini 或 none）",
     )
     args = parser.parse_args()
 
@@ -1222,7 +1170,7 @@ def main() -> int:
     )
 
     baseline = build_rule_baseline(contract, args.mode, ind, kronos)
-    llm_provider = args.llm or os.getenv("LLM_PROVIDER", "dual").strip().lower()
+    llm_provider = args.llm or os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     final_plan = run_llm_synthesis(contract, args.mode, ind, kronos, baseline, llm_provider)
 
     record = build_final_record(contract, args.mode, ind, kronos, final_plan)
