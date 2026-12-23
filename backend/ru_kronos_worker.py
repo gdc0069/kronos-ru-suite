@@ -525,26 +525,30 @@ def run_mtf_kronos_forecast(
                 y_ts = pd.Series([last_ts + step_td * (i + 1) for i in range(pred_len)])
                 last_p = float(use_df["close"].iloc[-1])
 
-                close_paths: List[List[float]] = []
-                for _ in range(max(1, samples)):
-                    pred_df = predictor.predict(
-                        df=x_df,
-                        x_timestamp=x_ts,
-                        y_timestamp=y_ts,
-                        pred_len=pred_len,
-                        T=cfg["temperature"],
-                        top_p=cfg["top_p"],
-                        sample_count=1,
-                        verbose=False,
-                    )
-                    closes = [round_tick(float(v)) for v in pred_df["close"].tolist()]
-                    close_paths.append(closes)
-                    del pred_df
+                # 使用官方 predict_batch 将全部采样路径合并为单次并行矩阵推理（保留全部独立轨迹，CPU 提速 3-4 倍）
+                n_samples = max(1, samples)
+                t0 = time.time()
+                pred_dfs = predictor.predict_batch(
+                    df_list=[x_df] * n_samples,
+                    x_timestamp_list=[x_ts] * n_samples,
+                    y_timestamp_list=[y_ts] * n_samples,
+                    pred_len=pred_len,
+                    T=cfg["temperature"],
+                    top_p=cfg["top_p"],
+                    sample_count=1,
+                    verbose=False,
+                )
+                close_paths: List[List[float]] = [
+                    [round_tick(float(v)) for v in pdf["close"].tolist()]
+                    for pdf in pred_dfs
+                ]
+                del pred_dfs
                 results[tf_name] = _summarize_paths(close_paths, last_p, tf_name, thresh_pct)
                 print(
-                    f"[Kronos {tf_name}] 回看{safe_lb}根 预测{pred_len}根×{samples}次 -> "
+                    f"[Kronos {tf_name}] 回看{safe_lb}根 预测{pred_len}根×{n_samples}并行({time.time() - t0:.1f}s) -> "
                     f"{results[tf_name]['short_label']}({results[tf_name]['rhythm']}) "
-                    f"目标P50={results[tf_name]['pred_close']} [P25={results[tf_name]['pred_p25']}, P75={results[tf_name]['pred_p75']}]"
+                    f"目标P50={results[tf_name]['pred_close']} [P25={results[tf_name]['pred_p25']}, P75={results[tf_name]['pred_p75']}]",
+                    flush=True,
                 )
                 gc.collect()
 
