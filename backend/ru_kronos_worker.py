@@ -1062,10 +1062,7 @@ def build_final_record(
     }
 
 
-def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_history: int = 5) -> None:
-    """直接调用 Supabase PostgREST 写入并自动清理超出 max_history 条的历史旧记录。"""
-    base = url.rstrip("/")
-    endpoint = f"{base}/rest/v1/ru_signals"
+def _supabase_headers(service_key: str) -> Dict[str, str]:
     key = service_key.strip()
     headers = {
         "apikey": key,
@@ -1074,35 +1071,87 @@ def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_hi
     }
     if not key.startswith("sb_"):
         headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def has_existing_bar_in_supabase(
+    url: str, service_key: str, contract: str, bar_time: str, mode: str
+) -> bool:
+    """检查 Supabase 是否已存在相同合约、同 K 线时间、同模式的推演记录，避免重复跑 Kronos。"""
+    base = url.rstrip("/")
+    endpoint = f"{base}/rest/v1/ru_signals"
+    headers = _supabase_headers(service_key)
+    try:
+        resp = requests.get(
+            endpoint,
+            headers=headers,
+            params={
+                "select": "id",
+                "contract": f"eq.{contract}",
+                "bar_time": f"eq.{bar_time}",
+                "mode": f"eq.{mode}",
+                "limit": "1",
+            },
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            return isinstance(rows, list) and len(rows) > 0
+    except Exception as exc:
+        print(f"[去重警告] 查询 Supabase 历史记录失败（将继续执行推演）: {exc}", file=sys.stderr, flush=True)
+    return False
+
+
+def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_history: int = 5) -> None:
+    """直接调用 Supabase PostgREST 写入，自动按同 K 线去重并仅保留最新 max_history 条。"""
+    base = url.rstrip("/")
+    endpoint = f"{base}/rest/v1/ru_signals"
+    headers = _supabase_headers(service_key)
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=15)
     if resp.status_code not in (200, 201, 204):
         raise RuntimeError(f"Supabase 写入失败 ({resp.status_code}): {resp.text}")
 
-    # 自动裁剪历史记录，最多保留最新 max_history (5) 条
+    # 自动去重（同 contract + bar_time 仅保留最新一条）并裁剪超出 max_history (5) 条的旧记录
     try:
         q_resp = requests.get(
-            f"{endpoint}?select=id&order=created_at.desc,id.desc&offset={max_history}",
+            f"{endpoint}?select=id,contract,bar_time&order=created_at.desc,id.desc&limit=50",
             headers=headers,
             timeout=15,
         )
         if q_resp.status_code == 200:
-            old_ids = [str(r["id"]) for r in q_resp.json() if "id" in r]
-            if old_ids:
+            rows = q_resp.json()
+            seen_keys = set()
+            kept = 0
+            delete_ids: List[str] = []
+            for r in rows:
+                if "id" not in r:
+                    continue
+                key_pair = (str(r.get("contract", "")), str(r.get("bar_time", "")))
+                if key_pair in seen_keys or kept >= max_history:
+                    delete_ids.append(str(r["id"]))
+                else:
+                    seen_keys.add(key_pair)
+                    kept += 1
+            if delete_ids:
                 del_resp = requests.delete(
-                    f"{endpoint}?id=in.({','.join(old_ids)})",
+                    f"{endpoint}?id=in.({','.join(delete_ids)})",
                     headers=headers,
                     timeout=15,
                 )
                 if del_resp.status_code in (200, 204):
-                    print(f"[清理] 已删除 {len(old_ids)} 条旧记录，Supabase 仅保留最新 {max_history} 条。", flush=True)
+                    print(
+                        f"[清理] 已删除 {len(delete_ids)} 条重复/旧记录，Supabase 仅保留最新 {kept} 条不重复 K 线记录。",
+                        flush=True,
+                    )
     except Exception as exc:
-        print(f"[清理警告] 历史记录裁剪失败（不影响新信号写入）: {exc}", file=sys.stderr, flush=True)
+        print(f"[清理警告] 历史记录去重裁剪失败（不影响新信号写入）: {exc}", file=sys.stderr, flush=True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Kronos RU 天然橡胶主力 V2 多周期推演与大模型研判")
     parser.add_argument("--mode", choices=["intraday", "review", "manual"], default="intraday")
     parser.add_argument("--force", action="store_true", help="忽略初筛条件，强制运行多周期 Kronos 并入库")
+    parser.add_argument("--allow-duplicate", action="store_true", help="允许对同一根 K 线重复推演并覆盖写入")
     parser.add_argument("--mock", action="store_true", help="使用本地模拟三周期数据离线联调")
     parser.add_argument("--dry-run", action="store_true", help="仅打印结果，不写入 Supabase")
     parser.add_argument(
@@ -1158,6 +1207,24 @@ def main() -> int:
         print("[跳过] 盘中三周期均无右侧突破/量仓异动，跳过推演。")
         return 0
 
+    sb_url = os.getenv("SUPABASE_URL", "").strip()
+    sb_key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    if (
+        not args.dry_run
+        and not args.mock
+        and not args.allow_duplicate
+        and args.mode != "manual"
+        and sb_url
+        and sb_key
+        and has_existing_bar_in_supabase(sb_url, sb_key, contract, ind["bar_time"], args.mode)
+    ):
+        print(
+            f"[去重跳过] Supabase 已存在同 K 线记录 ({contract} @ {ind['bar_time']}, mode={args.mode})，"
+            "跳过重复推演与重复入库。",
+            flush=True,
+        )
+        return 0
+
     kronos = run_mtf_kronos_forecast(
         df_15m=df_15m,
         df_1h=df_1h,
@@ -1183,8 +1250,6 @@ def main() -> int:
         print(json.dumps(record, ensure_ascii=False, indent=2))
         return 0
 
-    sb_url = os.getenv("SUPABASE_URL", "").strip()
-    sb_key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
     if not sb_url or not sb_key:
         print("[ERROR] 请配置 SUPABASE_URL 和 SUPABASE_SERVICE_KEY", file=sys.stderr)
         return 1
