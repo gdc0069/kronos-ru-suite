@@ -30,44 +30,67 @@ SHANGHAI_TZ = timezone(timedelta(hours=8))
 RU_DEFAULT_SYMBOL = "KQ.i@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
-LLM_SYSTEM_PROMPT = """你是一位拥有 15 年实盘经验的上期所天然橡胶（RU）右侧趋势交易专家。
-你的任务：基于程序提供的天然橡胶加权合约（KQ.i@SHFE.ru）1H 周期客观技术指标、量仓配合数据、以及 Kronos-base（回看 400 根 1H K 线、20 路蒙特卡洛采样）对未来 16 根 1H K 线的预测分布，给出冷静、严谨、可直接参考执行的单向持仓策略与精确点位。
+LLM_SYSTEM_PROMPT = """你是一位实战派上期所天然橡胶（RU 加权合约 KQ.i@SHFE.ru）1H 交易决策专家。
+你会收到两类数据：
+1) 1H 周期量化指标（均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR 与关键支撑阻力位）；
+2) Kronos-base（回看 400 根 1H K 线、20 路蒙特卡洛采样）对未来 16 根 1H K 线的路径轨迹与 P25/P50/P75 分布。
 
-严格交易与输出纪律（必须遵守）：
-1. 只做右侧趋势确认：禁止左侧盲目猜底摸顶。只有 1H 均线与通道结构明确、Kronos 20 路推演方向不强烈逆势、且量仓配合（优先“增仓上行”或“增仓杀跌”）时才直接输出 direction="LONG" 或 "SHORT"。
-2. 橡胶假突破极多：若出现缩量（量比<1.0）、减仓反弹/减仓阴跌、或 1H 技术结构与 Kronos 20 路预测打架，必须输出 direction="WAIT"（不立刻市价追单），但**严禁只写空泛观望——必须给出最贴合当前 Kronos 节奏的首选右侧条件单具体点位**（例如“放量增仓破S1做空”或“反抽压力带滞涨做空”或“放量站稳R1做多”的精确进场区间、止损、T1/T2 止盈）。
-3. 严控盈亏比与最小跳动：无论 LONG/SHORT 还是 WAIT 下的首选条件策略，按 T1 计算的盈亏比必须 >= 1.6；所有价格（entry_low/entry_high/stop_loss/tp1/tp2/r1/r2/s1/s2）必须是 5 的整数倍（RU 最小变动价位 5 元/吨）。
-4. 几何逻辑严格自洽：
-   - 做多/条件多：stop_loss < entry_low <= entry_high < tp1 < tp2
-   - 做空/条件空：stop_loss > entry_high >= entry_low > tp1 > tp2
-5. 手机端精简战报 summary_text 必须控制在 **260~295 个中文字符（约 280 字，严禁超过 300 字）**，信息高密度、无客套，必须完整包含：
-   - 走势节奏研判（结合加权 1H 均线/量仓状态 + Kronos 20 路未来 16 根 1H 先抑后扬/冲高回落节奏与 P25/P50/P75 分布）；
-   - 首选策略（明确右侧触发条件 + 进场区间 + 止损位 + 出场 T1/T2 + 盈亏比）；
-   - 备选预案（另一侧破位或反抽触发价与防守位）；
-   - 关键位 R1/R2 | S1/S2 与完整仓位风控纪律（单笔仓位、到 T1 减半移保本、夜盘跳空注意）。
+你的任务：在内部自行完成综合研判，**绝对不要输出任何分析推理过程**，只直接交付清晰、果断、精简扼要的**最终结论与交易思路**。
 
-必须严格只输出符合指定 Schema 的 JSON 对象，不要输出任何 Markdown 解释或额外文字。"""
+核心决策规则（必须严格遵守，杜绝含糊与自相矛盾）：
+1. 必须先在 `stance` 中给出唯一且明确的操作定性（四选一）：
+   - `LONG`（做多）：多头结构或回踩企稳看涨占优，**只做多、不做空**。
+   - `SHORT`（做空）：空头结构或冲高回落看跌占优，**只做空、不做多**。
+   - `BOTH`（多空均可）：明确区间震荡，上下沿边界清晰，**适合高抛低吸（低多 + 高空都能做）**。
+   - `FLAT`（空仓观望）：方向彻底混乱或当前无盈亏比空间，**不开仓，只等关键位突破**。
+2. 禁止“又要观望又要做多又要做空”的混乱表述：
+   - 若 `stance="LONG"`：`trading_plan` 只写做多思路（进场区间、止损、目标 T1/T2），禁止顺带写反手做空。
+   - 若 `stance="SHORT"`：`trading_plan` 只写做空思路（进场区间、止损、目标 T1/T2），禁止顺带写反手做多。
+   - 若 `stance="BOTH"`：`trading_plan` 必须分行清晰写出「低多：进场/止损/目标」与「高空：进场/止损/目标」。
+   - 若 `stance="FLAT"`：`trading_plan` 只写明确不开仓以及向上突破/向下跌破的触发观察位，entry/stop_loss/tp1/tp2 填 0。
+3. 风格硬性要求（极简结果导向，不限字数但不准废话）：
+   - **严禁复述指标数值与分析过程**（禁止写“因为量比2.16、均线多头排列、MACD红柱、AI与指标存在分歧”这类过程说明）。
+   - `trend_outlook`：1~2 句直接说清未来 16 小时具体怎么走（如先抑后扬/冲高回落/区间震荡、关键转折区与目标区间）。
+   - `trading_plan`：用短句分点换行（如 `• 进场：...` / `• 止损：...` / `• 目标：...`），让人 3 秒看懂怎么下单。
+4. 价格与几何纪律：
+   - 所有非 0 价格必须是 5 的整数倍（RU 最小变动价位 5 元/吨）。
+   - 做多参数满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`；做空参数满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`；主策略盈亏比尽量 >= 1.5。
+
+严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 或额外文字。"""
 
 LLM_JSON_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
-        "direction": {"type": "string", "enum": ["LONG", "SHORT", "WAIT"]},
+        "stance": {
+            "type": "string",
+            "enum": ["LONG", "SHORT", "BOTH", "FLAT"],
+            "description": "唯一操作定性：LONG=做多，SHORT=做空，BOTH=多空均可(高抛低吸)，FLAT=空仓观望",
+        },
         "confidence": {"type": "integer", "description": "0-95 综合置信度"},
-        "entry_low": {"type": "number", "description": "建议入场下沿（5的倍数）"},
-        "entry_high": {"type": "number", "description": "建议入场上沿（5的倍数）"},
-        "stop_loss": {"type": "number", "description": "止损价（5的倍数）"},
-        "tp1": {"type": "number", "description": "第一止盈位（5的倍数）"},
-        "tp2": {"type": "number", "description": "第二止盈位（5的倍数）"},
+        "trend_outlook": {
+            "type": "string",
+            "description": "1-2句直给未来16H具体走势与节奏结论（不写指标分析过程）",
+        },
+        "trading_plan": {
+            "type": "string",
+            "description": "分点换行的精简交易思路结果（只给可执行结论，不写推理过程）",
+        },
+        "entry_low": {"type": "number", "description": "主策略入场下沿（5的倍数；FLAT填0）"},
+        "entry_high": {"type": "number", "description": "主策略入场上沿（5的倍数；FLAT填0）"},
+        "stop_loss": {"type": "number", "description": "主策略止损价（5的倍数；FLAT填0）"},
+        "tp1": {"type": "number", "description": "主策略第一止盈位（5的倍数；FLAT填0）"},
+        "tp2": {"type": "number", "description": "主策略第二止盈位（5的倍数；FLAT填0）"},
         "r1": {"type": "number", "description": "第一阻力位（5的倍数）"},
         "r2": {"type": "number", "description": "第二阻力位（5的倍数）"},
         "s1": {"type": "number", "description": "第一支撑位（5的倍数）"},
         "s2": {"type": "number", "description": "第二支撑位（5的倍数）"},
-        "risk_note": {"type": "string", "description": "核心风险与仓位纪律（<=65字）"},
-        "summary_text": {"type": "string", "description": "精简交易战报（目标约280字，严格260-295字）"},
+        "risk_note": {"type": "string", "description": "一句最简风控执行纪律（不写分析过程）"},
     },
     "required": [
-        "direction",
+        "stance",
         "confidence",
+        "trend_outlook",
+        "trading_plan",
         "entry_low",
         "entry_high",
         "stop_loss",
@@ -78,7 +101,6 @@ LLM_JSON_SCHEMA: Dict[str, Any] = {
         "s1",
         "s2",
         "risk_note",
-        "summary_text",
     ],
 }
 
@@ -544,6 +566,37 @@ def run_1h_kronos_forecast(
     }
 
 
+STANCE_LABELS = {
+    "LONG": "做多（只做多，不做空）",
+    "SHORT": "做空（只做空，不做多）",
+    "BOTH": "多空均可（区间高抛低吸）",
+    "FLAT": "空仓观望（暂不开仓，等破位）",
+}
+
+
+def _format_conclusion_text(
+    stance: str,
+    trend_outlook: str,
+    trading_plan: str,
+    r1: float,
+    r2: float,
+    s1: float,
+    s2: float,
+) -> str:
+    """组装极简结果型交易结论，不限字数不截断，零过程废话。"""
+    stance_label = STANCE_LABELS.get(stance, STANCE_LABELS["FLAT"])
+    outlook_clean = (trend_outlook or "").strip()
+    plan_clean = (trading_plan or "").strip()
+    lines = [
+        f"【操作结论】{stance_label}",
+        f"【走势研判】{outlook_clean}",
+        "【交易思路】",
+        plan_clean,
+        f"【关键点位】阻力 {int(r1)} / {int(r2)} ｜ 支撑 {int(s1)} / {int(s2)}",
+    ]
+    return "\n".join(lines).strip()
+
+
 def build_rule_baseline(
     contract: str, mode: str, ind: Dict[str, Any], kronos: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -554,19 +607,23 @@ def build_rule_baseline(
     k_bias = kronos["kronos_bias"]
     k1h = kronos["mtf"]["1H"]
 
-    direction = "WAIT"
+    stance = "FLAT"
     if score >= 28 and k_bias != "BEAR":
-        direction = "LONG"
+        stance = "LONG"
     elif score <= -28 and k_bias != "BULL":
-        direction = "SHORT"
+        stance = "SHORT"
+    elif (ind["r1"] - ind["s1"]) >= max(2.0 * atr, 220.0):
+        stance = "BOTH"
 
-    confidence = min(90, max(30, 48 + abs(score) // 2))
-    if (direction == "LONG" and k_bias == "BULL") or (direction == "SHORT" and k_bias == "BEAR"):
+    direction = stance if stance in ("LONG", "SHORT") else "WAIT"
+
+    confidence = min(90, max(35, 50 + abs(score) // 2))
+    if (stance == "LONG" and k_bias == "BULL") or (stance == "SHORT" and k_bias == "BEAR"):
         confidence = min(94, confidence + 14)
-    elif direction == "WAIT":
-        confidence = min(55, max(32, 50 - abs(score) // 3))
+    elif stance in ("BOTH", "FLAT"):
+        confidence = min(68, max(40, 55 - abs(score) // 4))
 
-    if direction == "LONG":
+    if stance == "LONG":
         entry_low = round_tick(p - 0.35 * atr)
         entry_high = round_tick(p + 0.15 * atr)
         entry_mid = (entry_low + entry_high) / 2.0
@@ -577,7 +634,14 @@ def build_rule_baseline(
         tp1 = round_tick(max(entry_mid + 1.8 * risk, k1h["pred_close"]))
         tp2 = round_tick(max(tp1 + 1.0 * risk, k1h["pred_p75"]))
         rr_ratio = round((tp1 - entry_mid) / risk, 2)
-    elif direction == "SHORT":
+        trend_outlook = f"偏多运行（{k1h['rhythm']}），未来16H目标指向 {int(k1h['pred_close'])} 一线。"
+        trading_plan = (
+            f"• 进场：{int(entry_low)}–{int(entry_high)} 企稳分批接多\n"
+            f"• 止损：{int(stop_loss)}\n"
+            f"• 目标：T1 {int(tp1)} / T2 {int(tp2)}（盈亏比 1:{rr_ratio}）"
+        )
+        risk_note = "单笔仓位≤15%，破止损无条件离场，到 T1 减半移保本。"
+    elif stance == "SHORT":
         entry_low = round_tick(p - 0.15 * atr)
         entry_high = round_tick(p + 0.35 * atr)
         entry_mid = (entry_low + entry_high) / 2.0
@@ -588,39 +652,47 @@ def build_rule_baseline(
         tp1 = round_tick(min(entry_mid - 1.8 * risk, k1h["pred_close"]))
         tp2 = round_tick(min(tp1 - 1.0 * risk, k1h["pred_p25"]))
         rr_ratio = round((entry_mid - tp1) / risk, 2)
-    else:
+        trend_outlook = f"偏空承压（{k1h['rhythm']}），未来16H下看 {int(k1h['pred_close'])} 一线。"
+        trading_plan = (
+            f"• 进场：{int(entry_low)}–{int(entry_high)} 反抽滞涨分批试空\n"
+            f"• 止损：{int(stop_loss)}\n"
+            f"• 目标：T1 {int(tp1)} / T2 {int(tp2)}（盈亏比 1:{rr_ratio}）"
+        )
+        risk_note = "单笔仓位≤15%，破止损无条件离场，到 T1 减半移保本。"
+    elif stance == "BOTH":
         entry_low = ind["s1"]
         entry_high = ind["r1"]
-        stop_loss = ind["s2"]
-        tp1 = ind["r1"]
-        tp2 = ind["r2"]
+        stop_loss = 0.0
+        tp1 = 0.0
+        tp2 = 0.0
         rr_ratio = 0.0
+        mid_target = round_tick((ind["s1"] + ind["r1"]) / 2.0)
+        trend_outlook = f"未来16H以 {int(ind['s1'])}–{int(ind['r1'])} 区间震荡为主（{k1h['rhythm']}）。"
+        trading_plan = (
+            f"• 低多：回踩 {int(ind['s1'])} 附近企稳轻仓接多，止损 {int(ind['s2'])}，目标 {int(mid_target)} / {int(ind['r1'])}\n"
+            f"• 高空：反抽 {int(ind['r1'])} 附近滞涨轻仓试空，止损 {int(ind['r2'])}，目标 {int(mid_target)} / {int(ind['s1'])}"
+        )
+        risk_note = "区间震荡严禁追涨杀跌，贴边轻仓操作，破位立即止损。"
+    else:
+        entry_low = 0.0
+        entry_high = 0.0
+        stop_loss = 0.0
+        tp1 = 0.0
+        tp2 = 0.0
+        rr_ratio = 0.0
+        trend_outlook = f"方向暂不明朗（{k1h['rhythm']}），缺乏高盈亏比单边空间。"
+        trading_plan = (
+            f"• 当前不开仓，保持空仓等待方向选择\n"
+            f"• 站稳 {int(ind['r1'])} 上方再看多，跌破 {int(ind['s1'])} 下方再看空"
+        )
+        risk_note = "无明确优势不开仓，严防假突破与夜盘跳空。"
 
-    dir_cn = {"LONG": "右侧做多", "SHORT": "右侧做空", "WAIT": "观望等待"}[direction]
-    risk_note = (
-        "橡胶假突破多且夜盘易跳空，单笔仓位≤15%，破止损无条件离场。"
-        if direction != "WAIT"
-        else "1H 量仓与 Kronos 推演未完全共振，耐心等待放量突破R1或跌破S1再跟进。"
+    summary = _format_conclusion_text(
+        stance, trend_outlook, trading_plan, ind["r1"], ind["r2"], ind["s1"], ind["s2"]
     )
 
-    if direction in ("LONG", "SHORT"):
-        summary = (
-            f"【{contract} | {dir_cn}】现价{int(p)}，{kronos['kronos_consensus']}→{int(k1h['pred_close'])}。\n"
-            f"入场:{int(entry_low)}-{int(entry_high)} 止损:{int(stop_loss)} 止盈:T1 {int(tp1)}/T2 {int(tp2)} 盈亏比1:{rr_ratio}\n"
-            f"关键位:R1 {int(ind['r1'])}/R2 {int(ind['r2'])} | S1 {int(ind['s1'])}/S2 {int(ind['s2'])}\n"
-            f"量仓:{ind['oi_price_state']}/量比{ind['vol_ratio']}x/RSI{ind['rsi_14']}。\n"
-            f"风险:{risk_note}"
-        )
-    else:
-        summary = (
-            f"【{contract} | {dir_cn}】现价{int(p)}，{kronos['kronos_consensus']}→{int(k1h['pred_close'])}。\n"
-            f"震荡整理，关注放量破R1 {int(ind['r1'])}做多或破S1 {int(ind['s1'])}跟空。\n"
-            f"关键位:R1 {int(ind['r1'])}/R2 {int(ind['r2'])} | S1 {int(ind['s1'])}/S2 {int(ind['s2'])}\n"
-            f"量仓:{ind['oi_price_state']}/量比{ind['vol_ratio']}x/RSI{ind['rsi_14']}。\n"
-            f"风险:{risk_note}"
-        )
-
     return {
+        "stance": stance,
         "direction": direction,
         "confidence": int(confidence),
         "entry_low": entry_low,
@@ -634,7 +706,7 @@ def build_rule_baseline(
         "s1": ind["s1"],
         "s2": ind["s2"],
         "risk_note": risk_note,
-        "summary_text": summary[:220],
+        "summary_text": summary,
         "llm_tag": "规则引擎",
     }
 
@@ -665,80 +737,62 @@ def _call_gemini(api_key: str, model_name: str, user_prompt: str) -> Dict[str, A
     return _extract_json_object(interaction.output_text or "")
 
 
-def _call_deepseek(api_key: str, base_url: str, model_name: str, user_prompt: str) -> Dict[str, Any]:
-    """调用 DeepSeek OpenAI 兼容接口输出严格 JSON。"""
-    endpoint = f"{base_url.rstrip('/')}/chat/completions"
-    resp = requests.post(
-        endpoint,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": LLM_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": user_prompt
-                    + "\n\n请严格输出 JSON 对象，包含字段：direction, confidence, entry_low, entry_high, stop_loss, tp1, tp2, r1, r2, s1, s2, risk_note, summary_text。",
-                },
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.2,
-            "max_tokens": 900,
-        },
-        timeout=45,
-    )
-    if resp.status_code != 200:
-        raise RuntimeError(f"DeepSeek HTTP {resp.status_code}: {resp.text[:240]}")
-    data = resp.json()
-    content = data["choices"][0]["message"]["content"]
-    return _extract_json_object(content)
-
-
 def _validate_and_merge_llm(
     llm_out: Dict[str, Any], baseline: Dict[str, Any], last_price: float, llm_tag: str
 ) -> Dict[str, Any]:
-    """程序级风控护栏：对大模型输出做 5元/吨取整、几何顺序校验、盈亏比复核与字数截断。"""
-    direction = str(llm_out.get("direction", baseline["direction"])).upper()
-    if direction not in ("LONG", "SHORT", "WAIT"):
-        direction = baseline["direction"]
+    """程序级风控护栏：5元/吨取整、几何校验、四态定性映射与极简结果格式化（不限字数不截断）。"""
+    stance = str(llm_out.get("stance", baseline.get("stance", "FLAT"))).upper().strip()
+    if stance not in ("LONG", "SHORT", "BOTH", "FLAT"):
+        stance = baseline.get("stance", "FLAT")
 
+    direction = stance if stance in ("LONG", "SHORT") else "WAIT"
     confidence = int(max(10, min(95, int(llm_out.get("confidence", baseline["confidence"])))))
-    entry_low = round_tick(float(llm_out.get("entry_low", baseline["entry_low"])))
-    entry_high = round_tick(float(llm_out.get("entry_high", baseline["entry_high"])))
-    if entry_low > entry_high:
+
+    entry_low = round_tick(float(llm_out.get("entry_low", 0) or 0))
+    entry_high = round_tick(float(llm_out.get("entry_high", 0) or 0))
+    if entry_low > 0 and entry_high > 0 and entry_low > entry_high:
         entry_low, entry_high = entry_high, entry_low
 
-    stop_loss = round_tick(float(llm_out.get("stop_loss", baseline["stop_loss"])))
-    tp1 = round_tick(float(llm_out.get("tp1", baseline["tp1"])))
-    tp2 = round_tick(float(llm_out.get("tp2", baseline["tp2"])))
+    stop_loss = round_tick(float(llm_out.get("stop_loss", 0) or 0))
+    tp1 = round_tick(float(llm_out.get("tp1", 0) or 0))
+    tp2 = round_tick(float(llm_out.get("tp2", 0) or 0))
 
-    r1 = round_tick(float(llm_out.get("r1", baseline["r1"]))) or baseline["r1"]
-    r2 = round_tick(float(llm_out.get("r2", baseline["r2"]))) or baseline["r2"]
-    s1 = round_tick(float(llm_out.get("s1", baseline["s1"]))) or baseline["s1"]
-    s2 = round_tick(float(llm_out.get("s2", baseline["s2"]))) or baseline["s2"]
+    r1 = round_tick(float(llm_out.get("r1", baseline["r1"]) or 0)) or baseline["r1"]
+    r2 = round_tick(float(llm_out.get("r2", baseline["r2"]) or 0)) or baseline["r2"]
+    s1 = round_tick(float(llm_out.get("s1", baseline["s1"]) or 0)) or baseline["s1"]
+    s2 = round_tick(float(llm_out.get("s2", baseline["s2"]) or 0)) or baseline["s2"]
 
-    # 校验方向与止损/止盈的几何合法性（支持 WAIT 下的条件多/条件空精确点位与真实盈亏比计算）
     rr_ratio = 0.0
-    entry_mid = (entry_low + entry_high) / 2.0
-    valid_long = (stop_loss > 0) and (stop_loss < entry_low) and (tp1 > entry_high) and (tp2 >= tp1)
-    valid_short = (stop_loss > entry_high) and (tp1 > 0) and (tp1 < entry_low) and (tp2 <= tp1)
+    entry_mid = (entry_low + entry_high) / 2.0 if (entry_low > 0 and entry_high > 0) else 0.0
+    valid_long = (
+        entry_low > 0
+        and stop_loss > 0
+        and stop_loss < entry_low <= entry_high < tp1
+        and (tp2 == 0 or tp2 >= tp1)
+    )
+    valid_short = (
+        entry_low > 0
+        and tp1 > 0
+        and stop_loss > entry_high >= entry_low > tp1
+        and (tp2 == 0 or tp2 <= tp1)
+    )
 
-    if direction == "LONG":
-        if not valid_long or abs(entry_mid - last_price) > last_price * 0.06:
-            return baseline
-        rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
-    elif direction == "SHORT":
-        if not valid_short or abs(entry_mid - last_price) > last_price * 0.06:
-            return baseline
-        rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
-    else:
-        # WAIT 模式下，若大模型给出了合法的条件多/条件空点位，保留精确进出场与盈亏比供手机宫格直接显示
+    if stance == "LONG":
         if valid_long and abs(entry_mid - last_price) <= last_price * 0.08:
+            if tp2 < tp1:
+                tp2 = tp1
             rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
-        elif valid_short and abs(entry_mid - last_price) <= last_price * 0.08:
+        else:
+            entry_low = baseline["entry_low"]
+            entry_high = baseline["entry_high"]
+            stop_loss = baseline["stop_loss"]
+            tp1 = baseline["tp1"]
+            tp2 = baseline["tp2"]
+            rr_ratio = baseline["rr_ratio"]
+    elif stance == "SHORT":
+        if valid_short and abs(entry_mid - last_price) <= last_price * 0.08:
+            if tp2 <= 0 or tp2 > tp1:
+                tp2 = tp1
             rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
         else:
             entry_low = baseline["entry_low"]
@@ -747,20 +801,37 @@ def _validate_and_merge_llm(
             tp1 = baseline["tp1"]
             tp2 = baseline["tp2"]
             rr_ratio = baseline["rr_ratio"]
-
-    risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
-    summary = str(llm_out.get("summary_text", baseline["summary_text"])).strip() or baseline["summary_text"]
-    tag_suffix = f"[{llm_tag}]"
-    max_len = 310
-    if tag_suffix not in summary:
-        if len(summary) + len(tag_suffix) > max_len:
-            summary = summary[: max_len - len(tag_suffix) - 1] + "…" + tag_suffix
+    elif stance == "BOTH":
+        if valid_long and abs(entry_mid - last_price) <= last_price * 0.08:
+            rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
+        elif valid_short and abs(entry_mid - last_price) <= last_price * 0.08:
+            rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
         else:
-            summary = summary + tag_suffix
-    elif len(summary) > max_len:
-        summary = summary[: max_len - 1] + "…"
+            entry_low = s1
+            entry_high = r1
+            stop_loss = 0.0
+            tp1 = 0.0
+            tp2 = 0.0
+            rr_ratio = 0.0
+    else:  # FLAT
+        entry_low = 0.0
+        entry_high = 0.0
+        stop_loss = 0.0
+        tp1 = 0.0
+        tp2 = 0.0
+        rr_ratio = 0.0
+
+    trend_outlook = str(llm_out.get("trend_outlook", "")).strip()
+    trading_plan = str(llm_out.get("trading_plan", "")).strip()
+    risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
+
+    if trend_outlook and trading_plan:
+        summary = _format_conclusion_text(stance, trend_outlook, trading_plan, r1, r2, s1, s2)
+    else:
+        summary = baseline["summary_text"]
 
     return {
+        "stance": stance,
         "direction": direction,
         "confidence": confidence,
         "entry_low": entry_low,
@@ -773,134 +844,9 @@ def _validate_and_merge_llm(
         "r2": r2,
         "s1": s1,
         "s2": s2,
-        "risk_note": risk_note[:80],
+        "risk_note": risk_note,
         "summary_text": summary,
         "llm_tag": llm_tag,
-    }
-
-
-def _merge_dual_llm(
-    g_plan: Dict[str, Any],
-    d_plan: Dict[str, Any],
-    contract: str,
-    ind: Dict[str, Any],
-    kronos: Dict[str, Any],
-) -> Dict[str, Any]:
-    """融合 Gemini 与 DeepSeek 双模型独立研判：同向取共振，分歧强制转观望防假突破。"""
-    dir_map = {"LONG": "多", "SHORT": "空", "WAIT": "观望"}
-    g_dir, d_dir = g_plan["direction"], d_plan["direction"]
-    g_conf, d_conf = g_plan["confidence"], d_plan["confidence"]
-
-    r1 = round_tick((g_plan["r1"] + d_plan["r1"]) / 2.0)
-    r2 = round_tick((g_plan["r2"] + d_plan["r2"]) / 2.0)
-    s1 = round_tick((g_plan["s1"] + d_plan["s1"]) / 2.0)
-    s2 = round_tick((g_plan["s2"] + d_plan["s2"]) / 2.0)
-
-    if g_dir == d_dir:
-        direction = g_dir
-        confidence = min(95, int(round((g_conf + d_conf) / 2.0)) + (6 if direction != "WAIT" else 0))
-
-        # 优先采用带有效盈亏比的条件策略点位（两者同向则取稳健均值，WAIT 时优选高盈亏比方案）
-        g_is_short = g_plan["stop_loss"] > g_plan["entry_high"] > g_plan["tp1"] > 0
-        d_is_short = d_plan["stop_loss"] > d_plan["entry_high"] > d_plan["tp1"] > 0
-        g_is_long = 0 < g_plan["stop_loss"] < g_plan["entry_low"] <= g_plan["entry_high"] < g_plan["tp1"]
-        d_is_long = 0 < d_plan["stop_loss"] < d_plan["entry_low"] <= d_plan["entry_high"] < d_plan["tp1"]
-
-        if (g_is_long and d_is_long) or (g_is_short and d_is_short):
-            entry_low = round_tick((g_plan["entry_low"] + d_plan["entry_low"]) / 2.0)
-            entry_high = round_tick((g_plan["entry_high"] + d_plan["entry_high"]) / 2.0)
-            if entry_low > entry_high:
-                entry_low, entry_high = entry_high, entry_low
-            stop_loss = round_tick((g_plan["stop_loss"] + d_plan["stop_loss"]) / 2.0)
-            tp1 = round_tick((g_plan["tp1"] + d_plan["tp1"]) / 2.0)
-            tp2 = round_tick((g_plan["tp2"] + d_plan["tp2"]) / 2.0)
-            entry_mid = (entry_low + entry_high) / 2.0
-            if g_is_long:
-                rr_ratio = round((tp1 - entry_mid) / max(entry_mid - stop_loss, 5.0), 2)
-                cond_side = "条件多"
-            else:
-                rr_ratio = round((entry_mid - tp1) / max(stop_loss - entry_mid, 5.0), 2)
-                cond_side = "条件空"
-        else:
-            pick = d_plan if d_plan["rr_ratio"] >= g_plan["rr_ratio"] else g_plan
-            entry_low, entry_high = pick["entry_low"], pick["entry_high"]
-            stop_loss, tp1, tp2, rr_ratio = pick["stop_loss"], pick["tp1"], pick["tp2"], pick["rr_ratio"]
-            cond_side = "条件空" if stop_loss > entry_high else ("条件多" if stop_loss < entry_low else "待突破")
-
-        tag = "G+D共振"
-        risk_note = d_plan["risk_note"] if len(d_plan["risk_note"]) >= len(g_plan["risk_note"]) else g_plan["risk_note"]
-        k15, k1h, k1d = kronos["mtf"]["15m"], kronos["mtf"]["1H"], kronos["mtf"]["1D"]
-        alt_plan = (
-            f"放量增仓破S1 {int(s1)}跟空或站稳R1 {int(r1)}转多"
-            if direction == "WAIT"
-            else (f"跌破{int(stop_loss)}无条件止损离场" if direction == "LONG" else f"站上{int(stop_loss)}无条件止损离场")
-        )
-        if direction in ("LONG", "SHORT"):
-            summary = (
-                f"【{contract} {dir_map[direction]}·双模共振】现价{int(ind['last_price'])}，"
-                f"Gemini({g_conf}%)与DeepSeek({d_conf}%)同向看{dir_map[direction]}。\n"
-                f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
-                f"Kronos-base预测15m {k15['short_label']}({k15['rhythm']}→{int(k15['pred_close'])})、"
-                f"1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
-                f"执行策略：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）；{alt_plan}。\n"
-                f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
-                f"风控：{risk_note} 单笔仓位≤15%，到T1平半仓移保本。[{tag}]"
-            )
-        else:
-            summary = (
-                f"【{contract} 观望·{cond_side}预案】现价{int(ind['last_price'])}，"
-                f"Gemini({g_conf}%)与DeepSeek({d_conf}%)共振等待右侧确认。\n"
-                f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
-                f"Kronos-base预测15m {k15['short_label']}({k15['rhythm']}→{int(k15['pred_close'])})、"
-                f"1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
-                f"首选{cond_side}：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）。备选：{alt_plan}。\n"
-                f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
-                f"风控：{risk_note} 严禁缩量追单，单笔≤15%，到T1平半移保本。[{tag}]"
-            )
-    else:
-        # 双模型方向分歧：自动降级为观望，但保留优先方案的精确条件进出场点位
-        direction = "WAIT"
-        confidence = min(50, min(g_conf, d_conf))
-        pick = d_plan if (d_plan["rr_ratio"] > g_plan["rr_ratio"]) else g_plan
-        if pick["rr_ratio"] > 0:
-            entry_low, entry_high = pick["entry_low"], pick["entry_high"]
-            stop_loss, tp1, tp2, rr_ratio = pick["stop_loss"], pick["tp1"], pick["tp2"], pick["rr_ratio"]
-            cond_side = "条件空" if stop_loss > entry_high else "条件多"
-        else:
-            entry_low, entry_high, stop_loss, tp1, tp2, rr_ratio = s1, r1, s2, r1, r2, 0.0
-            cond_side = "待确认"
-        tag = "G+D分歧"
-        k15, k1h, k1d = kronos["mtf"]["15m"], kronos["mtf"]["1H"], kronos["mtf"]["1D"]
-        risk_note = f"双模型分歧(Gemini看{dir_map[g_dir]}{g_conf}% vs DeepSeek看{dir_map[d_dir]}{d_conf}%)，未共振不赌方向。"
-        summary = (
-            f"【{contract} 观望·双模分歧】现价{int(ind['last_price'])}，"
-            f"Gemini看{dir_map[g_dir]}({g_conf}%) vs DeepSeek看{dir_map[d_dir]}({d_conf}%)。\n"
-            f"走势研判：1H {ind['oi_price_state']}（量比{ind['vol_ratio']}x/RSI {ind['rsi_14']}）；"
-            f"Kronos-base预测15m {k15['short_label']}({int(k15['pred_close'])})、1H {k1h['short_label']}({k1h['rhythm']}→{int(k1h['pred_close'])})、1D {k1d['short_label']}({int(k1d['pred_close'])})。\n"
-            f"参考{cond_side}：进场{int(entry_low)}-{int(entry_high)}，止损{int(stop_loss)}，出场T1 {int(tp1)}/T2 {int(tp2)}（盈亏比1:{rr_ratio}）；未放量增仓前暂观望。\n"
-            f"关键位：R1 {int(r1)}/R2 {int(r2)} | S1 {int(s1)}/S2 {int(s2)}。\n"
-            f"风控：{risk_note} 单笔≤15%，破止损无条件离场。[{tag}]"
-        )
-
-    if len(summary) > 310:
-        summary = summary[: 310 - len(tag) - 3] + "…[" + tag + "]"
-
-    return {
-        "direction": direction,
-        "confidence": confidence,
-        "entry_low": entry_low,
-        "entry_high": entry_high,
-        "stop_loss": stop_loss,
-        "tp1": tp1,
-        "tp2": tp2,
-        "rr_ratio": rr_ratio,
-        "r1": r1,
-        "r2": r2,
-        "s1": s1,
-        "s2": s2,
-        "risk_note": risk_note[:80],
-        "summary_text": summary,
-        "llm_tag": tag,
     }
 
 
@@ -912,7 +858,7 @@ def run_llm_synthesis(
     baseline: Dict[str, Any],
     provider: str,
 ) -> Dict[str, Any]:
-    """纯 Gemini 研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium，不再调用 DeepSeek）。"""
+    """纯 Gemini 研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium）。"""
     if provider == "none":
         return baseline
 
@@ -925,6 +871,9 @@ def run_llm_synthesis(
         return baseline
 
     k1h = kronos["mtf"]["1H"]
+    paths = k1h.get("paths", [])
+    waypoints = [pt for pt in paths if pt["step"] in (1, 4, 8, 12, len(paths))]
+
     context_payload = {
         "contract": contract,
         "timeframe": "1H",
@@ -935,8 +884,9 @@ def run_llm_synthesis(
         "key_levels_baseline": {"r1": ind["r1"], "r2": ind["r2"], "s1": ind["s1"], "s2": ind["s2"]},
         "indicators_1h": ind["tf"]["1H"],
         "kronos_1h_forecast": {k: v for k, v in k1h.items() if k != "paths"},
+        "kronos_1h_waypoints": waypoints,
         "rule_engine_baseline": {
-            "direction": baseline["direction"],
+            "stance": baseline["stance"],
             "confidence": baseline["confidence"],
             "entry_low": baseline["entry_low"],
             "entry_high": baseline["entry_high"],
@@ -947,7 +897,7 @@ def run_llm_synthesis(
         },
     }
     user_prompt = (
-        f"请对以下上期所天然橡胶加权合约（{contract}）1H 实时指标与 Kronos-base（回看400根、{k1h['samples']}路采样、预测{k1h['pred_len']}根1H）蒙特卡洛分布做专业研判：\n"
+        f"请综合以下上期所天然橡胶加权合约（{contract}）1H 量化数据与 Kronos-base（回看400根、{k1h['samples']}路采样、预测{k1h['pred_len']}根1H）路径分布，直接给出最终操作定性、走势研判与精简交易思路（严禁输出分析过程）：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
@@ -958,7 +908,8 @@ def run_llm_synthesis(
             raw = _call_gemini(gemini_key, m, user_prompt)
             plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini")
             print(
-                f"[LLM Gemini 研判成功] 模型={m} 方向={plan['direction']}({plan['confidence']}%) | {plan['summary_text']}",
+                f"[LLM Gemini 研判成功] 模型={m} 定性={plan['stance']}({plan['confidence']}%) | "
+                + plan["summary_text"].replace("\n", " / "),
                 flush=True,
             )
             return plan

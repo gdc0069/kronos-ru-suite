@@ -93,7 +93,9 @@ public class ForecastChartView extends View {
             minV = Math.min(minV, fp.low);
             maxV = Math.max(maxV, fp.high);
         }
-        if ("LONG".equals(signal.direction) || "SHORT".equals(signal.direction)) {
+        String stance = signal.resolvedStance();
+        boolean isDirectional = "LONG".equals(stance) || "SHORT".equals(stance);
+        if (isDirectional) {
             if (signal.stopLoss > 0) {
                 minV = Math.min(minV, signal.stopLoss);
                 maxV = Math.max(maxV, signal.stopLoss);
@@ -101,6 +103,15 @@ public class ForecastChartView extends View {
             if (signal.tp1 > 0) {
                 minV = Math.min(minV, signal.tp1);
                 maxV = Math.max(maxV, signal.tp1);
+            }
+        } else {
+            if (signal.r1 > 0) {
+                minV = Math.min(minV, signal.r1);
+                maxV = Math.max(maxV, signal.r1);
+            }
+            if (signal.s1 > 0) {
+                minV = Math.min(minV, signal.s1);
+                maxV = Math.max(maxV, signal.s1);
             }
         }
 
@@ -136,17 +147,28 @@ public class ForecastChartView extends View {
         bandPath.close();
         canvas.drawPath(bandPath, bandPaint);
 
-        // 止损/止盈虚线参考
-        if ("LONG".equals(signal.direction) || "SHORT".equals(signal.direction)) {
+        // 止损/止盈或阻力/支撑虚线参考
+        if (isDirectional) {
             if (signal.stopLoss > fMin && signal.stopLoss < maxV) {
                 float ySl = padT + (float) ((maxV - signal.stopLoss) / fSpan * plotH);
                 canvas.drawLine(padL, ySl, w - padR, ySl, slPaint);
-                canvas.drawText("SL " + Math.round(signal.stopLoss), w - padR - 58f * d, ySl - 3f * d, textPaint);
+                canvas.drawText("SL " + Math.round(signal.stopLoss), w - padR - 60f * d, ySl - 3f * d, textPaint);
             }
             if (signal.tp1 > fMin && signal.tp1 < maxV) {
                 float yTp = padT + (float) ((maxV - signal.tp1) / fSpan * plotH);
                 canvas.drawLine(padL, yTp, w - padR, yTp, tpPaint);
-                canvas.drawText("T1 " + Math.round(signal.tp1), w - padR - 58f * d, yTp - 3f * d, textPaint);
+                canvas.drawText("T1 " + Math.round(signal.tp1), w - padR - 60f * d, yTp - 3f * d, textPaint);
+            }
+        } else {
+            if (signal.r1 > fMin && signal.r1 < maxV) {
+                float yR1 = padT + (float) ((maxV - signal.r1) / fSpan * plotH);
+                canvas.drawLine(padL, yR1, w - padR, yR1, tpPaint);
+                canvas.drawText("R1 " + Math.round(signal.r1), w - padR - 60f * d, yR1 - 3f * d, textPaint);
+            }
+            if (signal.s1 > fMin && signal.s1 < maxV) {
+                float yS1 = padT + (float) ((maxV - signal.s1) / fSpan * plotH);
+                canvas.drawLine(padL, yS1, w - padR, yS1, slPaint);
+                canvas.drawText("S1 " + Math.round(signal.s1), w - padR - 60f * d, yS1 - 3f * d, textPaint);
             }
         }
 
@@ -172,7 +194,10 @@ public class ForecastChartView extends View {
         for (int i = 0; i < n; i++) {
             float x = padL + i * stepX;
             float y = padT + (float) ((maxV - closes.get(i)) / fSpan * plotH);
-            canvas.drawCircle(x, y, (i == 0 || i == n - 1) ? 3.5f * d : 2f * d, dotPaint);
+            canvas.drawCircle(x, y, (i == 0 || i == n - 1) ? 3.8f * d : 2f * d, dotPaint);
+            if (i == n - 1) {
+                canvas.drawText(String.valueOf(Math.round(closes.get(i))), x - 34f * d, Math.max(padT + 10f * d, y - 6f * d), textPaint);
+            }
             if (i == 0 || i == n - 1 || (i % labelStride == 0 && (n - 1 - i) >= labelStride / 2)) {
                 String lbl = (i == 0) ? "现" : ("+" + i + "H");
                 canvas.drawText(lbl, x - 11f * d, h - 6f * d, textPaint);

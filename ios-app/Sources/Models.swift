@@ -78,19 +78,30 @@ struct RUSignal: Codable, Identifiable {
         case riskNote = "risk_note"
     }
 
+    var resolvedStance: String {
+        if direction == "LONG" { return "LONG" }
+        if direction == "SHORT" { return "SHORT" }
+        if summaryText.contains("多空均可") || summaryText.contains("高抛低吸") {
+            return "BOTH"
+        }
+        return "FLAT"
+    }
+
     var directionLabel: String {
-        switch direction {
-        case "LONG": return "右侧做多"
-        case "SHORT": return "右侧做空"
-        default: return "观望等待"
+        switch resolvedStance {
+        case "LONG": return "做多"
+        case "SHORT": return "做空"
+        case "BOTH": return "多空均可"
+        default: return "空仓观望"
         }
     }
 
-    /// 中国期货色彩惯例：红涨（做多） / 绿跌（做空） / 琥珀（观望）
+    /// 中国期货色彩惯例：红涨（做多） / 绿跌（做空） / 紫蓝（多空均可） / 琥珀（空仓观望）
     var directionColor: Color {
-        switch direction {
+        switch resolvedStance {
         case "LONG": return Color(red: 0.937, green: 0.267, blue: 0.267)
         case "SHORT": return Color(red: 0.063, green: 0.725, blue: 0.506)
+        case "BOTH": return Color(red: 0.388, green: 0.400, blue: 0.945)
         default: return Color(red: 0.961, green: 0.620, blue: 0.043)
         }
     }
@@ -99,7 +110,7 @@ struct RUSignal: Codable, Identifiable {
         switch mode {
         case "review": return "收盘复盘"
         case "manual": return "手动触发"
-        default: return "盘中异动"
+        default: return "盘中巡检"
         }
     }
 }

@@ -18,11 +18,11 @@ struct ForecastChartView: View {
             let highs = [signal.lastPrice] + signal.kronosPaths.map(\.high)
             let lows = [signal.lastPrice] + signal.kronosPaths.map(\.low)
 
-            let allVals: [Double] = highs + lows + (
-                (signal.direction == "LONG" || signal.direction == "SHORT")
-                ? [signal.stopLoss, signal.tp1].compactMap { $0 }
-                : []
-            )
+            let isDirectional = (signal.resolvedStance == "LONG" || signal.resolvedStance == "SHORT")
+            let refVals: [Double] = isDirectional
+                ? [signal.stopLoss, signal.tp1].compactMap { ($0 ?? 0) > 0 ? $0 : nil }
+                : [signal.r1, signal.s1].compactMap { ($0 ?? 0) > 0 ? $0 : nil }
+            let allVals: [Double] = highs + lows + refVals
             let rawMin = allVals.min() ?? signal.lastPrice - 100
             let rawMax = allVals.max() ?? signal.lastPrice + 100
             let span = max(rawMax - rawMin, 60)
@@ -70,8 +70,8 @@ struct ForecastChartView: View {
                     .fill(Color.cyan.opacity(0.18))
                 }
 
-                // 止损/止盈参考虚线
-                if signal.direction == "LONG" || signal.direction == "SHORT" {
+                // 止损/止盈 或 阻力/支撑 参考虚线
+                if isDirectional {
                     if let sl = signal.stopLoss, sl > minV, sl < maxV {
                         let y = yPos(sl)
                         Path { p in
@@ -79,6 +79,10 @@ struct ForecastChartView: View {
                             p.addLine(to: CGPoint(x: w - padR, y: y))
                         }
                         .stroke(Color.green.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        Text("SL \(Int(sl.rounded()))")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.green)
+                            .position(x: w - padR - 28, y: max(padT + 6, y - 8))
                     }
                     if let tp = signal.tp1, tp > minV, tp < maxV {
                         let y = yPos(tp)
@@ -87,6 +91,35 @@ struct ForecastChartView: View {
                             p.addLine(to: CGPoint(x: w - padR, y: y))
                         }
                         .stroke(Color.red.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        Text("T1 \(Int(tp.rounded()))")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.red)
+                            .position(x: w - padR - 28, y: max(padT + 6, y - 8))
+                    }
+                } else {
+                    if let r1 = signal.r1, r1 > minV, r1 < maxV {
+                        let y = yPos(r1)
+                        Path { p in
+                            p.move(to: CGPoint(x: padL, y: y))
+                            p.addLine(to: CGPoint(x: w - padR, y: y))
+                        }
+                        .stroke(Color.red.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        Text("R1 \(Int(r1.rounded()))")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.red)
+                            .position(x: w - padR - 28, y: max(padT + 6, y - 8))
+                    }
+                    if let s1 = signal.s1, s1 > minV, s1 < maxV {
+                        let y = yPos(s1)
+                        Path { p in
+                            p.move(to: CGPoint(x: padL, y: y))
+                            p.addLine(to: CGPoint(x: w - padR, y: y))
+                        }
+                        .stroke(Color.green.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        Text("S1 \(Int(s1.rounded()))")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.green)
+                            .position(x: w - padR - 28, y: max(padT + 6, y - 8))
                     }
                 }
 
@@ -110,6 +143,13 @@ struct ForecastChartView: View {
                             .frame(width: (i == 0 || i == n - 1) ? 7 : 4, height: (i == 0 || i == n - 1) ? 7 : 4)
                             .position(x: x, y: y)
 
+                        if i == n - 1 {
+                            Text("\(Int(closes[i].rounded()))")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(.white)
+                                .position(x: x - 18, y: max(padT + 8, y - 12))
+                        }
+
                         if i == 0 || i == n - 1 || (i % labelStride == 0 && (n - 1 - i) >= labelStride / 2) {
                             Text(i == 0 ? "现" : "+\(i)H")
                                 .font(.system(size: 10))
@@ -120,6 +160,6 @@ struct ForecastChartView: View {
                 }
             }
         }
-        .frame(height: 170)
+        .frame(height: 220)
     }
 }

@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private static final int TEXT_SUB = Color.parseColor("#94A3B8");
     private static final int COLOR_LONG = Color.parseColor("#EF4444");
     private static final int COLOR_SHORT = Color.parseColor("#10B981");
+    private static final int COLOR_BOTH = Color.parseColor("#6366F1");
     private static final int COLOR_WAIT = Color.parseColor("#F59E0B");
     private static final int COLOR_ACCENT = Color.parseColor("#38BDF8");
 
@@ -63,10 +64,11 @@ public class MainActivity extends Activity {
     private TextView directionBadge;
     private TextView kronosInfoText;
 
-    private TextView entryVal, slVal, tpVal, rrVal, resVal, supVal;
-    private TextView indicatorLineText;
     private ForecastChartView chartView;
     private TextView summaryTextView;
+    private LinearLayout tradeMetricsRow;
+    private TextView entryLabelView;
+    private TextView entryVal, slVal, tpVal, rrVal, resVal, supVal;
     private TextView riskTextView;
     private LinearLayout historyContainer;
 
@@ -119,7 +121,7 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView title = new TextView(this);
-        title.setText("Kronos RU 橡胶主力");
+        title.setText("Kronos RU 加权 1H");
         title.setTextColor(TEXT_MAIN);
         title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -146,7 +148,7 @@ public class MainActivity extends Activity {
 
         root.addView(topBar);
 
-        // 滚动主体
+        // 滚动主体：上面图片，下面文字，底部历史
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -155,16 +157,16 @@ public class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(14), dp(4), dp(14), dp(24));
 
-        // 1. 核心方向与价格卡片
-        LinearLayout heroCard = makeCard();
+        // 1. 【上方：图片主卡】合约、现价、清晰定性大徽章 + Kronos 16H 走势预测图
+        LinearLayout visualCard = makeCard();
         LinearLayout heroTop = new LinearLayout(this);
         heroTop.setOrientation(LinearLayout.HORIZONTAL);
         heroTop.setGravity(Gravity.CENTER_VERTICAL);
 
         contractText = new TextView(this);
-        contractText.setText("SHFE.ru");
+        contractText.setText("KQ.i@SHFE.ru");
         contractText.setTextColor(TEXT_MAIN);
-        contractText.setTextSize(16);
+        contractText.setTextSize(15.5f);
         contractText.setTypeface(Typeface.DEFAULT_BOLD);
         contractText.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         heroTop.addView(contractText);
@@ -174,91 +176,58 @@ public class MainActivity extends Activity {
         metaTagText.setTextColor(TEXT_SUB);
         metaTagText.setTextSize(11);
         heroTop.addView(metaTagText);
-        heroCard.addView(heroTop);
+        visualCard.addView(heroTop);
 
         LinearLayout heroMid = new LinearLayout(this);
         heroMid.setOrientation(LinearLayout.HORIZONTAL);
         heroMid.setGravity(Gravity.CENTER_VERTICAL);
-        heroMid.setPadding(0, dp(10), 0, dp(8));
+        heroMid.setPadding(0, dp(8), 0, dp(6));
 
         priceText = new TextView(this);
         priceText.setText("--");
         priceText.setTextColor(TEXT_MAIN);
-        priceText.setTextSize(32);
+        priceText.setTextSize(30);
         priceText.setTypeface(Typeface.DEFAULT_BOLD);
         priceText.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         heroMid.addView(priceText);
 
         directionBadge = new TextView(this);
-        directionBadge.setText("观望等待");
+        directionBadge.setText("空仓观望");
         directionBadge.setTextColor(Color.WHITE);
-        directionBadge.setTextSize(14);
+        directionBadge.setTextSize(14.5f);
         directionBadge.setTypeface(Typeface.DEFAULT_BOLD);
         directionBadge.setPadding(dp(14), dp(7), dp(14), dp(7));
         directionBadge.setBackground(roundedBox(COLOR_WAIT, 0, 8));
         heroMid.addView(directionBadge);
-        heroCard.addView(heroMid);
+        visualCard.addView(heroMid);
 
         kronosInfoText = new TextView(this);
-        kronosInfoText.setText("Kronos 推演：等待数据");
+        kronosInfoText.setText("Kronos 16H：等待数据");
         kronosInfoText.setTextColor(COLOR_ACCENT);
-        kronosInfoText.setTextSize(12.5f);
-        heroCard.addView(kronosInfoText);
-
-        content.addView(heroCard);
-
-        // 2. 关键交易参数 2x3 宫格
-        LinearLayout gridCard = makeCard();
-        LinearLayout row1 = makeMetricRow();
-        entryVal = addMetricCell(row1, "建议入场", "--");
-        slVal = addMetricCell(row1, "止损位", "--");
-        rrVal = addMetricCell(row1, "盈亏比", "--");
-        gridCard.addView(row1);
-
-        LinearLayout row2 = makeMetricRow();
-        row2.setPadding(0, dp(10), 0, 0);
-        tpVal = addMetricCell(row2, "止盈 T1 / T2", "--");
-        resVal = addMetricCell(row2, "阻力 R1 / R2", "--");
-        supVal = addMetricCell(row2, "支撑 S1 / S2", "--");
-        gridCard.addView(row2);
-
-        indicatorLineText = new TextView(this);
-        indicatorLineText.setText("量比 -- | OI -- | MACD -- | RSI --");
-        indicatorLineText.setTextColor(TEXT_SUB);
-        indicatorLineText.setTextSize(11.5f);
-        indicatorLineText.setPadding(0, dp(10), 0, 0);
-        gridCard.addView(indicatorLineText);
-        content.addView(gridCard);
-
-        // 3. Kronos 未来路径折线图
-        LinearLayout chartCard = makeCard();
-        TextView chartTitle = new TextView(this);
-        chartTitle.setText("Kronos 未来 1H 推演路径（中位线 + 区间带）");
-        chartTitle.setTextColor(TEXT_SUB);
-        chartTitle.setTextSize(12);
-        chartTitle.setPadding(0, 0, 0, dp(6));
-        chartCard.addView(chartTitle);
+        kronosInfoText.setTextSize(12f);
+        kronosInfoText.setPadding(0, 0, 0, dp(8));
+        visualCard.addView(kronosInfoText);
 
         chartView = new ForecastChartView(this);
-        chartView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)));
-        chartCard.addView(chartView);
-        content.addView(chartCard);
+        chartView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        visualCard.addView(chartView);
+        content.addView(visualCard);
 
-        // 4. <=220字 精简战报与风险提示
+        // 2. 【下方：文字结论与交易思路卡】
         LinearLayout briefCard = makeCard();
         LinearLayout briefHead = new LinearLayout(this);
         briefHead.setOrientation(LinearLayout.HORIZONTAL);
         briefHead.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView briefTitle = new TextView(this);
-        briefTitle.setText("精简交易战报");
+        briefTitle.setText("交易结论与思路");
         briefTitle.setTextColor(TEXT_MAIN);
-        briefTitle.setTextSize(13.5f);
+        briefTitle.setTextSize(14.5f);
         briefTitle.setTypeface(Typeface.DEFAULT_BOLD);
         briefTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         briefHead.addView(briefTitle);
 
-        Button copyBtn = makeSmallButton("复制战报", Color.parseColor("#334155"));
+        Button copyBtn = makeSmallButton("复制", Color.parseColor("#334155"));
         copyBtn.setOnClickListener(v -> copySummary());
         briefHead.addView(copyBtn);
         briefCard.addView(briefHead);
@@ -266,26 +235,54 @@ public class MainActivity extends Activity {
         summaryTextView = new TextView(this);
         summaryTextView.setText("请在右上角“设置”中填入 Supabase URL 与 Anon Key 后刷新。");
         summaryTextView.setTextColor(TEXT_MAIN);
-        summaryTextView.setTextSize(13);
-        summaryTextView.setLineSpacing(dp(4), 1f);
-        summaryTextView.setPadding(0, dp(8), 0, dp(8));
+        summaryTextView.setTextSize(14);
+        summaryTextView.setLineSpacing(dp(5), 1f);
+        summaryTextView.setPadding(0, dp(10), 0, dp(12));
         briefCard.addView(summaryTextView);
 
+        View divider = new View(this);
+        divider.setBackgroundColor(CARD_BORDER);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.bottomMargin = dp(10);
+        divider.setLayoutParams(divLp);
+        briefCard.addView(divider);
+
+        // 精简交易点位速览（仅展示有效结果点位）
+        tradeMetricsRow = makeMetricRow();
+        LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row1Lp.bottomMargin = dp(10);
+        tradeMetricsRow.setLayoutParams(row1Lp);
+        entryVal = addMetricCellWithLabelRef(tradeMetricsRow, "入场区间", "--", true);
+        slVal = addMetricCell(tradeMetricsRow, "止损位", "--");
+        tpVal = addMetricCell(tradeMetricsRow, "止盈 T1 / T2", "--");
+        briefCard.addView(tradeMetricsRow);
+
+        LinearLayout levelRow = makeMetricRow();
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row2Lp.bottomMargin = dp(10);
+        levelRow.setLayoutParams(row2Lp);
+        resVal = addMetricCell(levelRow, "阻力 R1 / R2", "--");
+        supVal = addMetricCell(levelRow, "支撑 S1 / S2", "--");
+        rrVal = addMetricCell(levelRow, "盈亏比", "--");
+        briefCard.addView(levelRow);
+
         riskTextView = new TextView(this);
-        riskTextView.setText("风险提示：单向持仓严控仓位，破止损无条件执行。");
+        riskTextView.setText("纪律：严控仓位，破止损无条件离场。");
         riskTextView.setTextColor(Color.parseColor("#FCA5A5"));
-        riskTextView.setTextSize(11.5f);
+        riskTextView.setTextSize(12f);
         riskTextView.setPadding(dp(10), dp(8), dp(10), dp(8));
         riskTextView.setBackground(roundedBox(Color.parseColor("#2A1215"), Color.parseColor("#7F1D1D"), 8));
         briefCard.addView(riskTextView);
         content.addView(briefCard);
 
-        // 5. 历史记录列表
+        // 3. 历史记录列表
         TextView histTitle = new TextView(this);
         histTitle.setText("历史推演记录（点击切换详情）");
         histTitle.setTextColor(TEXT_SUB);
         histTitle.setTextSize(12.5f);
-        histTitle.setPadding(dp(4), dp(8), dp(4), dp(6));
+        histTitle.setPadding(dp(4), dp(6), dp(4), dp(6));
         content.addView(histTitle);
 
         historyContainer = new LinearLayout(this);
@@ -316,6 +313,10 @@ public class MainActivity extends Activity {
     }
 
     private TextView addMetricCell(LinearLayout row, String label, String value) {
+        return addMetricCellWithLabelRef(row, label, value, false);
+    }
+
+    private TextView addMetricCellWithLabelRef(LinearLayout row, String label, String value, boolean saveEntryLabel) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -325,6 +326,9 @@ public class MainActivity extends Activity {
         lbl.setTextColor(TEXT_SUB);
         lbl.setTextSize(11);
         cell.addView(lbl);
+        if (saveEntryLabel) {
+            entryLabelView = lbl;
+        }
 
         TextView val = new TextView(this);
         val.setText(value);
@@ -336,6 +340,14 @@ public class MainActivity extends Activity {
 
         row.addView(cell);
         return val;
+    }
+
+    private int stanceColor(SignalModel s) {
+        String st = s.resolvedStance();
+        if ("LONG".equals(st)) return COLOR_LONG;
+        if ("SHORT".equals(st)) return COLOR_SHORT;
+        if ("BOTH".equals(st)) return COLOR_BOTH;
+        return COLOR_WAIT;
     }
 
     private Button makeSmallButton(String text, int bgColor) {
@@ -411,42 +423,41 @@ public class MainActivity extends Activity {
 
     private void renderSignal(SignalModel s) {
         activeSignal = s;
+        String stance = s.resolvedStance();
         contractText.setText(s.contract);
         metaTagText.setText(s.timeframe + " · " + s.modeLabel() + " · " + s.barTime);
         priceText.setText(fmtInt(s.lastPrice));
 
-        int dirColor = COLOR_WAIT;
-        if ("LONG".equals(s.direction)) dirColor = COLOR_LONG;
-        else if ("SHORT".equals(s.direction)) dirColor = COLOR_SHORT;
-
+        int dirColor = stanceColor(s);
         directionBadge.setText(s.directionLabel() + " " + s.confidence + "%");
         directionBadge.setBackground(roundedBox(dirColor, 0, 8));
 
         kronosInfoText.setText(String.format(
                 Locale.CHINA,
-                "Kronos-base: %s → 目标 %s（区间 %s ~ %s）",
+                "Kronos 16H：%s → 目标 %s（区间 %s ~ %s）",
                 s.kronosConsensus, fmtInt(s.kronosPredClose), fmtInt(s.kronosPredLow), fmtInt(s.kronosPredHigh)
         ));
 
-        entryVal.setText(fmtInt(s.entryLow) + "-" + fmtInt(s.entryHigh));
-        slVal.setText(fmtInt(s.stopLoss));
-        slVal.setTextColor(COLOR_SHORT);
-        rrVal.setText(s.rrRatio > 0 ? String.format(Locale.CHINA, "1 : %.2f", s.rrRatio) : "--");
-        tpVal.setText(fmtInt(s.tp1) + " / " + fmtInt(s.tp2));
-        tpVal.setTextColor(COLOR_LONG);
+        boolean showTradeRow = !"FLAT".equals(stance) && (s.entryLow > 0 || s.entryHigh > 0);
+        tradeMetricsRow.setVisibility(showTradeRow ? View.VISIBLE : View.GONE);
+        if (showTradeRow) {
+            if (entryLabelView != null) {
+                entryLabelView.setText("BOTH".equals(stance) && s.stopLoss <= 0 ? "震荡区间" : "入场区间");
+            }
+            entryVal.setText(fmtInt(s.entryLow) + "-" + fmtInt(s.entryHigh));
+            slVal.setText(fmtInt(s.stopLoss));
+            slVal.setTextColor(s.stopLoss > 0 ? COLOR_SHORT : TEXT_SUB);
+            tpVal.setText(s.tp1 > 0 ? (fmtInt(s.tp1) + " / " + fmtInt(s.tp2)) : "--");
+            tpVal.setTextColor(s.tp1 > 0 ? COLOR_LONG : TEXT_SUB);
+        }
+
         resVal.setText(fmtInt(s.r1) + " / " + fmtInt(s.r2));
         supVal.setText(fmtInt(s.s1) + " / " + fmtInt(s.s2));
-
-        String oiStr = (s.oiChange >= 0 ? "+" : "") + Math.round(s.oiChange);
-        indicatorLineText.setText(String.format(
-                Locale.CHINA,
-                "通道:%s | 量比:%.2fx | OI:%s | MACD:%.1f | RSI:%.1f",
-                s.donchianSignal, s.volRatio, oiStr, s.macdHist, s.rsi14
-        ));
+        rrVal.setText(s.rrRatio > 0 ? String.format(Locale.CHINA, "1 : %.2f", s.rrRatio) : "--");
 
         chartView.setSignal(s);
         summaryTextView.setText(s.summaryText);
-        riskTextView.setText("风险：" + s.riskNote);
+        riskTextView.setText("纪律：" + s.riskNote);
     }
 
     private void renderHistoryList() {
@@ -481,10 +492,7 @@ public class MainActivity extends Activity {
             tag.setTextColor(Color.WHITE);
             tag.setTextSize(11);
             tag.setPadding(dp(8), dp(3), dp(8), dp(3));
-            int c = COLOR_WAIT;
-            if ("LONG".equals(item.direction)) c = COLOR_LONG;
-            else if ("SHORT".equals(item.direction)) c = COLOR_SHORT;
-            tag.setBackground(roundedBox(c, 0, 6));
+            tag.setBackground(roundedBox(stanceColor(item), 0, 6));
             row.addView(tag);
 
             row.setOnClickListener(v -> {

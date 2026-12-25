@@ -127,15 +127,26 @@ public class SignalModel {
         return list;
     }
 
+    public String resolvedStance() {
+        if ("LONG".equals(direction)) return "LONG";
+        if ("SHORT".equals(direction)) return "SHORT";
+        if (summaryText != null && (summaryText.contains("多空均可") || summaryText.contains("高抛低吸"))) {
+            return "BOTH";
+        }
+        return "FLAT";
+    }
+
     public String directionLabel() {
-        if ("LONG".equals(direction)) return "右侧做多";
-        if ("SHORT".equals(direction)) return "右侧做空";
-        return "观望等待";
+        String st = resolvedStance();
+        if ("LONG".equals(st)) return "做多";
+        if ("SHORT".equals(st)) return "做空";
+        if ("BOTH".equals(st)) return "多空均可";
+        return "空仓观望";
     }
 
     public String modeLabel() {
         if ("review".equals(mode)) return "收盘复盘";
         if ("manual".equals(mode)) return "手动触发";
-        return "盘中异动";
+        return "盘中巡检";
     }
 }

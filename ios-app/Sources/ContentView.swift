@@ -19,10 +19,8 @@ struct ContentView: View {
                         statusHeader
 
                         if let s = store.selected {
-                            heroCard(s)
-                            metricsCard(s)
-                            chartCard(s)
-                            briefCard(s)
+                            visualChartCard(s)
+                            conclusionCard(s)
                             historySection
                         } else {
                             emptyPlaceholder
@@ -35,7 +33,7 @@ struct ContentView: View {
                     await store.refresh()
                 }
             }
-            .navigationTitle("Kronos RU 橡胶主力")
+            .navigationTitle("Kronos RU 加权 1H")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -77,7 +75,8 @@ struct ContentView: View {
         .padding(.top, 4)
     }
 
-    private func heroCard(_ s: RUSignal) -> some View {
+    /// 【上方：图片主卡】合约、现价、明确四态徽章 + Kronos 16H 走势推演图
+    private func visualChartCard(_ s: RUSignal) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(s.contract)
@@ -91,7 +90,7 @@ struct ContentView: View {
 
             HStack(alignment: .center) {
                 Text(fmtInt(s.lastPrice))
-                    .font(.system(size: 34, weight: .bold, design: .monospaced))
+                    .font(.system(size: 32, weight: .bold, design: .monospaced))
                     .foregroundColor(.white)
                 Spacer()
                 Text("\(s.directionLabel) \(s.confidence)%")
@@ -103,54 +102,10 @@ struct ContentView: View {
                     .cornerRadius(8)
             }
 
-            Text("Kronos-base: \(s.kronosConsensus) → 目标 \(fmtInt(s.kronosPredClose))（区间 \(fmtInt(s.kronosPredLow)) ~ \(fmtInt(s.kronosPredHigh))）")
+            Text("Kronos 16H：\(s.kronosConsensus) → 目标 \(fmtInt(s.kronosPredClose))（区间 \(fmtInt(s.kronosPredLow)) ~ \(fmtInt(s.kronosPredHigh))）")
                 .font(.caption)
                 .foregroundColor(.cyan)
-        }
-        .padding(14)
-        .background(cardBg)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
-    }
 
-    private func metricsCard(_ s: RUSignal) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                metricCell("建议入场", "\(fmtInt(s.entryLow))-\(fmtInt(s.entryHigh))", .white)
-                metricCell("止损位", fmtInt(s.stopLoss), .green)
-                metricCell("盈亏比", (s.rrRatio ?? 0) > 0 ? String(format: "1 : %.2f", s.rrRatio ?? 0) : "--", .white)
-            }
-            HStack {
-                metricCell("止盈 T1/T2", "\(fmtInt(s.tp1)) / \(fmtInt(s.tp2))", .red)
-                metricCell("阻力 R1/R2", "\(fmtInt(s.r1)) / \(fmtInt(s.r2))", .white)
-                metricCell("支撑 S1/S2", "\(fmtInt(s.s1)) / \(fmtInt(s.s2))", .white)
-            }
-            Divider().background(Color.white.opacity(0.1))
-            let oiVal = Int((s.oiChange ?? 0).rounded())
-            let oiSign = oiVal >= 0 ? "+\(oiVal)" : "\(oiVal)"
-            Text("通道:\(s.donchianSignal) | 量比:\(String(format: "%.2fx", s.volRatio ?? 0)) | OI:\(oiSign) | MACD:\(String(format: "%.1f", s.macdHist ?? 0)) | RSI:\(String(format: "%.1f", s.rsi14 ?? 50))")
-                .font(.caption2)
-                .foregroundColor(.gray)
-        }
-        .padding(14)
-        .background(cardBg)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
-    }
-
-    private func metricCell(_ title: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption2).foregroundColor(.gray)
-            Text(value).font(.system(size: 13.5, weight: .bold, design: .monospaced)).foregroundColor(color)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func chartCard(_ s: RUSignal) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Kronos 未来 1H 推演路径（中位线 + 区间带）")
-                .font(.caption)
-                .foregroundColor(.gray)
             ForecastChartView(signal: s)
         }
         .padding(14)
@@ -159,14 +114,19 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
     }
 
-    private func briefCard(_ s: RUSignal) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// 【下方：文字结论与交易思路卡】
+    private func conclusionCard(_ s: RUSignal) -> some View {
+        let stance = s.resolvedStance
+        let showTradeRow = (stance != "FLAT") && ((s.entryLow ?? 0) > 0 || (s.entryHigh ?? 0) > 0)
+        let entryTitle = (stance == "BOTH" && (s.stopLoss ?? 0) <= 0) ? "震荡区间" : "入场区间"
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("精简交易战报")
+                Text("交易结论与思路")
                     .font(.subheadline.bold())
                     .foregroundColor(.white)
                 Spacer()
-                Button(copiedToast ? "已复制" : "复制战报") {
+                Button(copiedToast ? "已复制" : "复制") {
                     UIPasteboard.general.string = s.summaryText
                     copiedToast = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -182,11 +142,28 @@ struct ContentView: View {
             }
 
             Text(s.summaryText)
-                .font(.footnote)
+                .font(.subheadline)
                 .foregroundColor(.white)
-                .lineSpacing(4)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Text("风险：\(s.riskNote)")
+            Divider().background(Color.white.opacity(0.1))
+
+            if showTradeRow {
+                HStack {
+                    metricCell(entryTitle, "\(fmtInt(s.entryLow))-\(fmtInt(s.entryHigh))", .white)
+                    metricCell("止损位", fmtInt(s.stopLoss), (s.stopLoss ?? 0) > 0 ? .green : .gray)
+                    metricCell("止盈 T1/T2", (s.tp1 ?? 0) > 0 ? "\(fmtInt(s.tp1)) / \(fmtInt(s.tp2))" : "--", (s.tp1 ?? 0) > 0 ? .red : .gray)
+                }
+            }
+
+            HStack {
+                metricCell("阻力 R1/R2", "\(fmtInt(s.r1)) / \(fmtInt(s.r2))", .white)
+                metricCell("支撑 S1/S2", "\(fmtInt(s.s1)) / \(fmtInt(s.s2))", .white)
+                metricCell("盈亏比", (s.rrRatio ?? 0) > 0 ? String(format: "1 : %.2f", s.rrRatio ?? 0) : "--", .white)
+            }
+
+            Text("纪律：\(s.riskNote)")
                 .font(.caption)
                 .foregroundColor(Color(red: 0.99, green: 0.65, blue: 0.65))
                 .padding(10)
@@ -198,6 +175,14 @@ struct ContentView: View {
         .background(cardBg)
         .cornerRadius(12)
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+    }
+
+    private func metricCell(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption2).foregroundColor(.gray)
+            Text(value).font(.system(size: 13.5, weight: .bold, design: .monospaced)).foregroundColor(color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var historySection: some View {
