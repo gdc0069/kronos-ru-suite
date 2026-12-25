@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Kronos RU 天然橡胶加权合约（KQ.i@SHFE.ru）1H 高精度单周期推演 + Gemini 研判引擎
+Kronos RU 天然橡胶主力合约（KQ.m@SHFE.ru）1H 高精度单周期推演 + Gemini 研判引擎
 核心配置：
-1. 标的：上期所天然橡胶加权指数合约（KQ.i@SHFE.ru，持仓量加权，避免换月跳空）
+1. 标的：上期所天然橡胶主力连续合约（KQ.m@SHFE.ru，自动映射当前主力合约如 SHFE.ru2705）
 2. 单周期聚焦 1H：拉取 400 根已收盘 1H K 线作为 Kronos-base (102.3M) 上下文窗口
 3. 高密度蒙特卡洛采样：20 路独立采样（分批并行推理），输出未来 16 根 1H 预测分布（P25/P50/P75）
 4. 接入 Gemini（默认 gemini-3.5-flash-lite，自动回退 gemini-helium）专业研判
-5. 严格程序级风控护栏（RU 5元/吨跳动取整、止损止盈几何校验、盈亏比核验、~280字精简战报）
+5. 严格程序级风控护栏（RU 5元/吨跳动取整、止损止盈几何校验、盈亏比核验、精简结果导向）
 """
 
 import argparse
@@ -27,10 +27,10 @@ import requests
 from dotenv import load_dotenv
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
-RU_DEFAULT_SYMBOL = "KQ.i@SHFE.ru"
+RU_DEFAULT_SYMBOL = "KQ.m@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
-LLM_SYSTEM_PROMPT = """你是一位实战派上期所天然橡胶（RU 加权合约 KQ.i@SHFE.ru）1H 交易决策专家。
+LLM_SYSTEM_PROMPT = """你是一位实战派上期所天然橡胶（RU 主力合约）1H 交易决策专家。
 你会收到两类数据：
 1) 1H 周期量化指标（均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR 与关键支撑阻力位）；
 2) Kronos-base（回看 400 根 1H K 线、20 路蒙特卡洛采样）对未来 16 根 1H K 线的路径轨迹与 P25/P50/P75 分布。
@@ -117,7 +117,7 @@ def now_shanghai() -> datetime:
 
 
 def generate_mock_data(bars_1h: int = 400) -> Tuple[str, pd.DataFrame]:
-    """生成高仿真 RU 加权合约 1H 测试数据，用于 --mock 离线联调。"""
+    """生成高仿真 RU 主力合约 1H 测试数据，用于 --mock 离线联调。"""
     rng = np.random.default_rng(42)
     n = max(120, bars_1h)
     base_time = now_shanghai().replace(minute=0, second=0, microsecond=0) - timedelta(hours=n)
@@ -147,7 +147,7 @@ def generate_mock_data(bars_1h: int = 400) -> Tuple[str, pd.DataFrame]:
             "close_oi": ois,
         }
     )
-    return RU_DEFAULT_SYMBOL, df_1h
+    return "SHFE.ru2705", df_1h
 
 
 def fetch_ru_from_tqsdk(
@@ -157,7 +157,7 @@ def fetch_ru_from_tqsdk(
     symbol: str = RU_DEFAULT_SYMBOL,
     bars_1h: int = 400,
 ) -> Tuple[str, pd.DataFrame]:
-    """通过天勤 TqSdk 免费账号拉取 RU 加权合约（KQ.i@SHFE.ru）1H K 线并释放连接。"""
+    """通过天勤 TqSdk 免费账号拉取 RU 主力连续合约（KQ.m@SHFE.ru）1H K 线并释放连接。"""
     from tqsdk import TqApi, TqAuth
 
     # 多拉 2 根用于盘中剔除未收盘 K 线后仍精确保留 bars_1h 根
@@ -897,7 +897,7 @@ def run_llm_synthesis(
         },
     }
     user_prompt = (
-        f"请综合以下上期所天然橡胶加权合约（{contract}）1H 量化数据与 Kronos-base（回看400根、{k1h['samples']}路采样、预测{k1h['pred_len']}根1H）路径分布，直接给出最终操作定性、走势研判与精简交易思路（严禁输出分析过程）：\n"
+        f"请综合以下上期所天然橡胶主力合约（{contract}）1H 量化数据与 Kronos-base（回看400根、{k1h['samples']}路采样、预测{k1h['pred_len']}根1H）路径分布，直接给出最终操作定性、走势研判与精简交易思路（严禁输出分析过程）：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
@@ -1050,7 +1050,7 @@ def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_hi
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Kronos RU 天然橡胶加权合约 1H 高精度推演与 Gemini 研判")
+    parser = argparse.ArgumentParser(description="Kronos RU 天然橡胶主力合约 1H 高精度推演与 Gemini 研判")
     parser.add_argument("--mode", choices=["intraday", "review", "manual"], default="intraday")
     parser.add_argument("--force", action="store_true", help="忽略初筛条件，强制运行 1H Kronos 并入库")
     parser.add_argument("--allow-duplicate", action="store_true", help="允许对同一根 K 线重复推演并覆盖写入")
@@ -1151,7 +1151,7 @@ def main() -> int:
         return 1
 
     push_to_supabase(sb_url, sb_key, record)
-    print("[成功] 1H 加权合约推演信号已同步写入 Supabase (public.ru_signals)。", flush=True)
+    print("[成功] 1H 主力合约推演信号已同步写入 Supabase (public.ru_signals)。", flush=True)
     return 0
 
 
