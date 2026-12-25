@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Kronos RU 天然橡胶主力合约（KQ.m@SHFE.ru）1H 高精度单周期推演 + Gemini 研判引擎
+Kronos RU 天然橡胶主力合约（KQ.m@SHFE.ru）三周期（15m / 1H / 1D）推演 + Gemini 精准研判引擎
 核心配置：
 1. 标的：上期所天然橡胶主力连续合约（KQ.m@SHFE.ru，自动映射当前主力合约如 SHFE.ru2705）
-2. 单周期聚焦 1H：拉取 400 根已收盘 1H K 线作为 Kronos-base (102.3M) 上下文窗口
-3. 高密度蒙特卡洛采样：20 路独立采样（分批并行推理），输出未来 16 根 1H 预测分布（P25/P50/P75）
-4. 接入 Gemini（默认 gemini-3.5-flash-lite，自动回退 gemini-helium）专业研判
-5. 严格程序级风控护栏（RU 5元/吨跳动取整、止损止盈几何校验、盈亏比核验、精简结果导向）
+2. 三周期协同：15m 定微结构与买点 + 1H 定主趋势与波段 + 1D 定大方向与边界
+3. 原始多路径蒙特卡洛采样设计：1H×7路（预测16根）/ 15m×5路（预测12根）/ 1D×5路（预测5根）
+4. 接入 Gemini（默认 gemini-3.5-flash-lite，自动回退 gemini-helium）综合量化与预测输出精准结论
+5. 严格程序级风控护栏（RU 5元/吨跳动取整、止损止盈几何校验、四态唯一操作定性、精简结果导向）
 """
 
 import argparse
@@ -30,31 +30,40 @@ SHANGHAI_TZ = timezone(timedelta(hours=8))
 RU_DEFAULT_SYMBOL = "KQ.m@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
-LLM_SYSTEM_PROMPT = """你是一位实战派上期所天然橡胶（RU 主力合约）1H 交易决策专家。
-你会收到两类数据：
-1) 1H 周期量化指标（均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR 与关键支撑阻力位）；
-2) Kronos-base（回看 400 根 1H K 线、20 路蒙特卡洛采样）对未来 16 根 1H K 线的路径轨迹与 P25/P50/P75 分布。
+LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合约）多周期量化交易决策专家。
+你会收到经过精确预计算的四大决策输入：
+1) 三周期量化指标（1D 大方向 / 1H 主操作周期 / 15m 进场择时：均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR）；
+2) 价格空间位置（当前价在 1H 通道内的分位、距 R1/S1 的点数与 ATR 倍数、区间宽度）；
+3) 三周期 Kronos-base 蒙特卡洛预测分布与路径拐点（15m 未来3H×5路、1H 未来16H×7路、1D 未来5日×5路 的 P25/P50/P75）；
+4) 三周期共振摘要（量化 vs Kronos 方向一致性、预期波幅与空间比）。
 
-你的任务：在内部自行完成综合研判，**绝对不要输出任何分析推理过程**，只直接交付清晰、果断、精简扼要的**最终结论与交易思路**。
+你的任务：在内部严格执行以下【精准决策矩阵】完成综合研判，**绝对不要输出任何分析推导过程或指标复述**，只直接交付清晰、果断、精简扼要的**最终结论与交易思路**。
 
-核心决策规则（必须严格遵守，杜绝含糊与自相矛盾）：
-1. 必须先在 `stance` 中给出唯一且明确的操作定性（四选一）：
-   - `LONG`（做多）：多头结构或回踩企稳看涨占优，**只做多、不做空**。
-   - `SHORT`（做空）：空头结构或冲高回落看跌占优，**只做空、不做多**。
-   - `BOTH`（多空均可）：明确区间震荡，上下沿边界清晰，**适合高抛低吸（低多 + 高空都能做）**。
-   - `FLAT`（空仓观望）：方向彻底混乱或当前无盈亏比空间，**不开仓，只等关键位突破**。
-2. 禁止“又要观望又要做多又要做空”的混乱表述：
-   - 若 `stance="LONG"`：`trading_plan` 只写做多思路（进场区间、止损、目标 T1/T2），禁止顺带写反手做空。
-   - 若 `stance="SHORT"`：`trading_plan` 只写做空思路（进场区间、止损、目标 T1/T2），禁止顺带写反手做多。
-   - 若 `stance="BOTH"`：`trading_plan` 必须分行清晰写出「低多：进场/止损/目标」与「高空：进场/止损/目标」。
-   - 若 `stance="FLAT"`：`trading_plan` 只写明确不开仓以及向上突破/向下跌破的触发观察位，entry/stop_loss/tp1/tp2 填 0。
-3. 风格硬性要求（极简结果导向，不限字数但不准废话）：
-   - **严禁复述指标数值与分析过程**（禁止写“因为量比2.16、均线多头排列、MACD红柱、AI与指标存在分歧”这类过程说明）。
-   - `trend_outlook`：1~2 句直接说清未来 16 小时具体怎么走（如先抑后扬/冲高回落/区间震荡、关键转折区与目标区间）。
-   - `trading_plan`：用短句分点换行（如 `• 进场：...` / `• 止损：...` / `• 目标：...`），让人 3 秒看懂怎么下单。
-4. 价格与几何纪律：
-   - 所有非 0 价格必须是 5 的整数倍（RU 最小变动价位 5 元/吨）。
-   - 做多参数满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`；做空参数满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`；主策略盈亏比尽量 >= 1.5。
+【内部精准决策矩阵（只在脑中执行，严禁写进输出）】
+1. 多周期权重与分工（大周期定势 → 主周期定策略 → 小周期定买点）：
+   - 1D（大方向过滤器）：日线与 Kronos 1D 同向时，严禁逆大势重仓开单；日线震荡时优先按 1H 区间边界操作。
+   - 1H（主交易级别）：决定核心操作定性（`stance`）、止损结构位与目标 T1/T2。
+   - 15m（精准择时器）：利用 15m 结构与 Kronos 15m 未来 3 小时路径拐点，确定是“现价附近直接轻仓介入”还是“等回踩/反抽至更优位置挂单”，避免追在短线极值点。
+2. 量仓真伪过滤（针对橡胶高假突破特性）：
+   - 放量增仓（量比>=1.2 且持仓增加）顺向突破 → 真突破概率高，支持顺势单边（`LONG` / `SHORT`）。
+   - 缩量或减仓反弹/阴跌 → 假突破/诱多诱空概率高，严禁追单；要么等贴近强支撑/阻力再做（回踩低多/反抽高空），要么转为 `BOTH` 或 `FLAT`。
+3. 唯一操作定性 `stance`（四选一，严禁自相矛盾）：
+   - `LONG`（做多）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏多或回踩强支撑看涨，**只做多、不做空**。
+   - `SHORT`（做空）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏空或反抽强阻力看跌，**只做空、不做多**。
+   - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR），边界清晰无放量突破，**高抛低吸（贴近 S1/P25 低多 + 贴近 R1/P75 高空，严禁在区间中轴半山腰给进场价）**。
+   - `FLAT`（空仓观望）：三周期严重顶牛撕裂、或区间极窄（空间不足 1.5×ATR 无盈亏比）、或急拉急跌远离防守位，**不开仓，只给向上/向下破位确认价**。
+4. 点位精修标准（提高实战命中率与盈亏比）：
+   - 进场区间：结合 15m 预计拐点与 1H 关键位给出紧凑可成交区间（宽度约 20~50 点），拒绝脱离盘面或半山腰追单。
+   - 止损位：设在 1H 结构失效位外侧留 0.3~0.5×ATR 缓冲（避开橡胶常规扫损毛刺）。
+   - 止盈位：T1 取 Kronos 1H P50 与最近强阻/支的保守交集（优先确保高兑现率且盈亏比 >= 1.5），T2 取 P75/P25 或次级关键位。
+   - 所有非 0 价格必须是 5 的整数倍；做多满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`，做空满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`。
+
+【输出风格硬性纪律】
+- **零废话、零过程**：严禁出现“因为15m/1H/1D均线…量比…MACD…RSI…持仓…模型与指标分歧…”等任何推理过程或指标罗列！
+- **绝对不自相矛盾**：`LONG` 只写做多；`SHORT` 只写做空；`BOTH` 分两行写清「低多」与「高空」；`FLAT` 只写不开仓与破位观察价（entry/stop_loss/tp1/tp2 填 0）。
+- **精简扼要（不限字数但不准啰嗦）**：
+  - `trend_outlook`：1~2 句直给短中线具体走势节奏与目标区（融合 15m 先行拐点 + 1H 主波段 + 1D 大方向，只说结论）。
+  - `trading_plan`：分点换行，每点一句话直给进场条件与区间、止损、目标 T1/T2，3 秒看懂怎么执行。
 
 严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 或额外文字。"""
 
@@ -69,7 +78,7 @@ LLM_JSON_SCHEMA: Dict[str, Any] = {
         "confidence": {"type": "integer", "description": "0-95 综合置信度"},
         "trend_outlook": {
             "type": "string",
-            "description": "1-2句直给未来16H具体走势与节奏结论（不写指标分析过程）",
+            "description": "1-2句直给短中线具体走势节奏与目标区结论（不写指标分析过程）",
         },
         "trading_plan": {
             "type": "string",
@@ -116,38 +125,48 @@ def now_shanghai() -> datetime:
     return datetime.now(SHANGHAI_TZ)
 
 
-def generate_mock_data(bars_1h: int = 400) -> Tuple[str, pd.DataFrame]:
-    """生成高仿真 RU 主力合约 1H 测试数据，用于 --mock 离线联调。"""
+def generate_mock_data() -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """生成高仿真 RU 主力合约 15m + 1H + 1D 三周期测试数据，用于 --mock 离线联调。"""
     rng = np.random.default_rng(42)
-    n = max(120, bars_1h)
-    base_time = now_shanghai().replace(minute=0, second=0, microsecond=0) - timedelta(hours=n)
-    times = [base_time + timedelta(hours=i) for i in range(n)]
-    prices = [18600.0]
-    sigma = 35.0
-    for i in range(1, n):
-        drift = 18.0 if i > n - 14 else 1.2
-        prices.append(max(14000.0, round_tick(prices[-1] + drift + rng.normal(0, sigma))))
-    opens = [prices[0]] + prices[:-1]
-    closes = prices
-    highs = [round_tick(max(o, c) + abs(rng.normal(sigma * 0.7, sigma * 0.4))) for o, c in zip(opens, closes)]
-    lows = [round_tick(min(o, c) - abs(rng.normal(sigma * 0.7, sigma * 0.4))) for o, c in zip(opens, closes)]
-    vol_base = 18000
-    vols = [int(max(500, rng.normal(vol_base, vol_base * 0.25))) for _ in range(n)]
-    vols[-1] = int(np.mean(vols[-21:-1]) * 1.65)
-    ois = [int(168000 + i * 20 + rng.normal(0, 350)) for i in range(n)]
-    ois[-1] = ois[-2] + 2800
-    df_1h = pd.DataFrame(
-        {
-            "timestamps": pd.to_datetime([t.replace(tzinfo=None) for t in times]),
-            "open": opens,
-            "high": highs,
-            "low": lows,
-            "close": closes,
-            "volume": vols,
-            "close_oi": ois,
-        }
-    )
-    return "SHFE.ru2705", df_1h
+
+    def _make_series(n: int, step_minutes: int, base_price: float, drift_last: float) -> pd.DataFrame:
+        base_time = now_shanghai().replace(minute=0, second=0, microsecond=0) - timedelta(
+            minutes=step_minutes * n
+        )
+        times = [base_time + timedelta(minutes=step_minutes * i) for i in range(n)]
+        prices = [base_price]
+        sigma = 18.0 if step_minutes == 15 else (35.0 if step_minutes == 60 else 110.0)
+        for i in range(1, n):
+            drift = drift_last if i > n - 14 else 1.2
+            prices.append(max(14000.0, round_tick(prices[-1] + drift + rng.normal(0, sigma))))
+        opens = [prices[0]] + prices[:-1]
+        closes = prices
+        highs = [round_tick(max(o, c) + abs(rng.normal(sigma * 0.7, sigma * 0.4))) for o, c in zip(opens, closes)]
+        lows = [round_tick(min(o, c) - abs(rng.normal(sigma * 0.7, sigma * 0.4))) for o, c in zip(opens, closes)]
+        vol_base = 6500 if step_minutes == 15 else (18000 if step_minutes == 60 else 140000)
+        vols = [int(max(500, rng.normal(vol_base, vol_base * 0.25))) for _ in range(n)]
+        vols[-1] = int(np.mean(vols[-21:-1]) * 1.65)
+        ois = [int(168000 + i * 20 + rng.normal(0, 350)) for i in range(n)]
+        ois[-1] = ois[-2] + 2800
+        return pd.DataFrame(
+            {
+                "timestamps": pd.to_datetime([t.replace(tzinfo=None) for t in times]),
+                "open": opens,
+                "high": highs,
+                "low": lows,
+                "close": closes,
+                "volume": vols,
+                "close_oi": ois,
+            }
+        )
+
+    df_1h = _make_series(420, 60, 18600.0, 18.0)
+    last_p = float(df_1h["close"].iloc[-1])
+    df_15m = _make_series(280, 15, last_p - 400.0, 9.0)
+    df_15m.loc[df_15m.index[-1], "close"] = last_p
+    df_1d = _make_series(120, 1440, 17500.0, 35.0)
+    df_1d.loc[df_1d.index[-1], "close"] = last_p
+    return "SHFE.ru2705", df_15m, df_1h, df_1d
 
 
 def fetch_ru_from_tqsdk(
@@ -155,64 +174,77 @@ def fetch_ru_from_tqsdk(
     tq_pass: str,
     mode: str,
     symbol: str = RU_DEFAULT_SYMBOL,
-    bars_1h: int = 400,
-) -> Tuple[str, pd.DataFrame]:
-    """通过天勤 TqSdk 免费账号拉取 RU 主力连续合约（KQ.m@SHFE.ru）1H K 线并释放连接。"""
+    bars_15m: int = 280,
+    bars_1h: int = 432,
+    bars_1d: int = 120,
+) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """通过天勤 TqSdk 免费账号一次性拉取 RU 主力连续 15m / 1H / 1D 三周期 K 线并释放连接。"""
     from tqsdk import TqApi, TqAuth
 
-    # 多拉 2 根用于盘中剔除未收盘 K 线后仍精确保留 bars_1h 根
-    fetch_len = max(120, bars_1h + 2)
     need_underlying = symbol.startswith("KQ.m@")
-
     api = TqApi(auth=TqAuth(tq_user, tq_pass))
     try:
         quote = api.get_quote(symbol) if need_underlying else None
-        klines_1h = api.get_kline_serial(symbol, 3600, data_length=fetch_len)
+        klines_15m = api.get_kline_serial(symbol, 900, data_length=bars_15m)
+        klines_1h = api.get_kline_serial(symbol, 3600, data_length=bars_1h)
+        klines_1d = api.get_kline_serial(symbol, 86400, data_length=bars_1d)
 
         deadline = time.time() + 25.0
         while time.time() < deadline:
             api.wait_update(deadline=deadline)
-            ok_1h = (klines_1h["datetime"] > 0).sum() >= bars_1h
+            ok_15m = (klines_15m["datetime"] > 0).sum() >= min(100, bars_15m // 2)
+            ok_1h = (klines_1h["datetime"] > 0).sum() >= min(120, bars_1h // 2)
+            ok_1d = (klines_1d["datetime"] > 0).sum() >= min(40, bars_1d // 2)
             ok_sym = (not need_underlying) or bool(quote and quote.underlying_symbol)
-            if ok_1h and ok_sym:
+            if ok_15m and ok_1h and ok_1d and ok_sym:
                 break
 
-        contract_name = (quote.underlying_symbol if (need_underlying and quote and quote.underlying_symbol) else symbol)
+        contract_name = (
+            quote.underlying_symbol if (need_underlying and quote and quote.underlying_symbol) else symbol
+        )
+        raw_15m = klines_15m.copy()
         raw_1h = klines_1h.copy()
+        raw_1d = klines_1d.copy()
     finally:
         api.close()
         gc.collect()
 
-    df_1h = raw_1h[(raw_1h["datetime"] > 0) & raw_1h["close"].notna()].copy()
-    ts = (
-        pd.to_datetime(df_1h["datetime"], unit="ns", utc=True)
-        .dt.tz_convert("Asia/Shanghai")
-        .dt.tz_localize(None)
-    )
-    df_1h = pd.DataFrame(
-        {
-            "timestamps": ts,
-            "open": df_1h["open"].astype(float),
-            "high": df_1h["high"].astype(float),
-            "low": df_1h["low"].astype(float),
-            "close": df_1h["close"].astype(float),
-            "volume": df_1h["volume"].astype(float),
-            "close_oi": df_1h["close_oi"].astype(float),
-        }
-    ).reset_index(drop=True)
+    def _clean(df: pd.DataFrame) -> pd.DataFrame:
+        df = df[(df["datetime"] > 0) & df["close"].notna()].copy()
+        ts = (
+            pd.to_datetime(df["datetime"], unit="ns", utc=True)
+            .dt.tz_convert("Asia/Shanghai")
+            .dt.tz_localize(None)
+        )
+        return pd.DataFrame(
+            {
+                "timestamps": ts,
+                "open": df["open"].astype(float),
+                "high": df["high"].astype(float),
+                "low": df["low"].astype(float),
+                "close": df["close"].astype(float),
+                "volume": df["volume"].astype(float),
+                "close_oi": df["close_oi"].astype(float),
+            }
+        ).reset_index(drop=True)
 
-    # 盘中巡检时剔除刚开盘未走完的 1H K 线，避免信号重绘
-    if mode == "intraday" and len(df_1h) > 40:
+    df_15m = _clean(raw_15m)
+    df_1h = _clean(raw_1h)
+    df_1d = _clean(raw_1d)
+
+    # 盘中巡检时剔除刚开盘未走完的 1H / 15m K 线，避免信号重绘
+    if mode == "intraday":
         now_cn = now_shanghai()
-        last_ts = df_1h["timestamps"].iloc[-1].to_pydatetime().replace(tzinfo=SHANGHAI_TZ)
-        if 0 <= (now_cn - last_ts).total_seconds() / 60.0 < 45:
-            df_1h = df_1h.iloc[:-1].reset_index(drop=True)
+        if len(df_1h) > 40:
+            last_ts = df_1h["timestamps"].iloc[-1].to_pydatetime().replace(tzinfo=SHANGHAI_TZ)
+            if 0 <= (now_cn - last_ts).total_seconds() / 60.0 < 45:
+                df_1h = df_1h.iloc[:-1].reset_index(drop=True)
+        if len(df_15m) > 40:
+            last_ts15 = df_15m["timestamps"].iloc[-1].to_pydatetime().replace(tzinfo=SHANGHAI_TZ)
+            if 0 <= (now_cn - last_ts15).total_seconds() / 60.0 < 12:
+                df_15m = df_15m.iloc[:-1].reset_index(drop=True)
 
-    # 精确截取最新 bars_1h (400) 根 1H K 线
-    if len(df_1h) > bars_1h:
-        df_1h = df_1h.tail(bars_1h).reset_index(drop=True)
-
-    return contract_name, df_1h
+    return contract_name, df_15m, df_1h, df_1d
 
 
 def analyze_single_timeframe(df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
@@ -343,25 +375,56 @@ def analyze_single_timeframe(df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
     }
 
 
-def compute_1h_indicators(df_1h: pd.DataFrame) -> Dict[str, Any]:
-    """汇总 1H 单周期技术面与关键支撑阻力位。"""
+def compute_mtf_indicators(
+    df_15m: pd.DataFrame, df_1h: pd.DataFrame, df_1d: pd.DataFrame
+) -> Dict[str, Any]:
+    """汇总 15m / 1H / 1D 三周期技术面、关键支撑阻力位及价格空间分位。"""
+    t15 = analyze_single_timeframe(df_15m, "15m")
     t1h = analyze_single_timeframe(df_1h, "1H")
-    score_1h = int(t1h["score"])
+    t1d = analyze_single_timeframe(df_1d, "1D")
+
+    # 综合三周期技术分（1H为主 55%，1D定方向 25%，15m定节奏 20%）
+    mtf_score = int(round(0.55 * t1h["score"] + 0.25 * t1d["score"] + 0.20 * t15["score"]))
 
     last_close = t1h["last_price"]
-    atr_1h = t1h["atr_14"]
+    atr_1h = max(t1h["atr_14"], 30.0)
     recent_80_high = float(df_1h["high"].tail(80).max())
     recent_80_low = float(df_1h["low"].tail(80).min())
-    recent_120_high = float(df_1h["high"].tail(120).max())
-    recent_120_low = float(df_1h["low"].tail(120).min())
+    d_high_20 = float(df_1d["high"].tail(20).max())
+    d_low_20 = float(df_1d["low"].tail(20).min())
 
     r1_raw = max(t1h["dc_high_20"], last_close + 1.2 * atr_1h)
-    r2_raw = max(recent_80_high, recent_120_high, r1_raw + 1.3 * atr_1h)
+    r2_raw = max(recent_80_high, d_high_20, r1_raw + 1.3 * atr_1h)
     s1_raw = min(t1h["dc_mid_20"], last_close - 1.2 * atr_1h)
-    s2_raw = min(t1h["dc_low_20"], recent_80_low, recent_120_low, s1_raw - 1.3 * atr_1h)
+    s2_raw = min(t1h["dc_low_20"], recent_80_low, d_low_20, s1_raw - 1.3 * atr_1h)
 
-    # 盘中触发条件：1H 突破 Donchian 通道，或 1H 动量较强且放量
-    triggered = (t1h["donchian_signal"] != "NONE") or (abs(score_1h) >= 30 and t1h["vol_ratio"] >= 1.2)
+    r1 = round_tick(r1_raw)
+    r2 = round_tick(r2_raw)
+    s1 = round_tick(s1_raw)
+    s2 = round_tick(s2_raw)
+
+    # 价格空间位置特征（辅助 Gemini 精准判断贴边低多/高空或半山腰规避）
+    dc_span = max(t1h["dc_high_20"] - t1h["dc_low_20"], 5.0)
+    ch_pct = round(max(0.0, min(100.0, (last_close - t1h["dc_low_20"]) / dc_span * 100.0)), 1)
+    dist_r1 = round(r1 - last_close, 1)
+    dist_s1 = round(last_close - s1, 1)
+    range_width = round(r1 - s1, 1)
+    price_position = {
+        "channel_20_percentile_pct": ch_pct,
+        "dist_to_r1_pts": dist_r1,
+        "dist_to_r1_atr": round(dist_r1 / atr_1h, 2),
+        "dist_to_s1_pts": dist_s1,
+        "dist_to_s1_atr": round(dist_s1 / atr_1h, 2),
+        "r1_s1_width_pts": range_width,
+        "r1_s1_width_atr": round(range_width / atr_1h, 2),
+    }
+
+    # 盘中触发条件：1H 或 15m 突破 Donchian 通道，或三周期综合动量较强且放量
+    triggered = (
+        (t1h["donchian_signal"] != "NONE")
+        or (t15["donchian_signal"] != "NONE" and t15["vol_ratio"] >= 1.35)
+        or (abs(mtf_score) >= 30 and t1h["vol_ratio"] >= 1.2)
+    )
 
     return {
         "bar_time": t1h["bar_time"],
@@ -377,13 +440,14 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> Dict[str, Any]:
         "macd_hist": t1h["macd_hist"],
         "rsi_14": t1h["rsi_14"],
         "atr_14": atr_1h,
-        "tech_score": score_1h,
+        "tech_score": mtf_score,
         "triggered": triggered,
-        "r1": round_tick(r1_raw),
-        "r2": round_tick(r2_raw),
-        "s1": round_tick(s1_raw),
-        "s2": round_tick(s2_raw),
-        "tf": {"1H": t1h},
+        "r1": r1,
+        "r2": r2,
+        "s1": s1,
+        "s2": s2,
+        "price_position": price_position,
+        "tf": {"15m": t15, "1H": t1h, "1D": t1d},
     }
 
 
@@ -457,8 +521,10 @@ def _summarize_paths(
     }
 
 
-def run_1h_kronos_forecast(
+def run_mtf_kronos_forecast(
+    df_15m: pd.DataFrame,
     df_1h: pd.DataFrame,
+    df_1d: pd.DataFrame,
     repo_dir: str,
     model_id: str,
     tokenizer_id: str,
@@ -466,26 +532,31 @@ def run_1h_kronos_forecast(
     mock: bool = False,
 ) -> Dict[str, Any]:
     """
-    加载 Kronos 权重，对 1H 单周期执行多路径蒙特卡洛推演（默认回看 400 根、采样 20 路、预测 16 根）。
+    单次加载 Kronos 权重，对 15m / 1H / 1D 三个周期按原始采样设计（1H×7 / 15m×5 / 1D×5）执行多路径蒙特卡洛推演。
     """
-    lookback = cfg["lookback_1h"]
-    pred_len = cfg["pred_len_1h"]
-    n_samples = max(1, cfg["samples_1h"])
-    batch_size = max(1, min(n_samples, cfg.get("batch_size", 10)))
-    thresh_pct = 0.0025
+    specs = [
+        ("15m", df_15m, cfg["lookback_15m"], cfg["pred_len_15m"], cfg["samples_15m"], timedelta(minutes=15), 0.0018),
+        ("1H", df_1h, cfg["lookback_1h"], cfg["pred_len_1h"], cfg["samples_1h"], timedelta(hours=1), 0.0025),
+        ("1D", df_1d, cfg["lookback_1d"], cfg["pred_len_1d"], cfg["samples_1d"], timedelta(days=1), 0.0050),
+    ]
+    max_batch = max(1, cfg.get("batch_size", 10))
+    results: Dict[str, Dict[str, Any]] = {}
 
     if mock:
         rng = np.random.default_rng(17)
-        last_p = float(df_1h["close"].iloc[-1])
-        all_paths = []
-        for _ in range(n_samples):
-            cur = last_p
-            arr = []
-            for _s in range(pred_len):
-                cur = round_tick(cur + rng.normal(24.0, 30.0))
-                arr.append(cur)
-            all_paths.append(arr)
-        k1h = _summarize_paths(all_paths, last_p, "1H", thresh_pct)
+        for tf_name, df_tf, _lb, pred_len, samples, _step, thresh_pct in specs:
+            last_p = float(df_tf["close"].iloc[-1])
+            sigma = 16.0 if tf_name == "15m" else (30.0 if tf_name == "1H" else 95.0)
+            drift = 14.0 if tf_name == "15m" else (24.0 if tf_name == "1H" else 65.0)
+            all_paths = []
+            for _ in range(samples):
+                cur = last_p
+                arr = []
+                for _s in range(pred_len):
+                    cur = round_tick(cur + rng.normal(drift, sigma))
+                    arr.append(cur)
+                all_paths.append(arr)
+            results[tf_name] = _summarize_paths(all_paths, last_p, tf_name, thresh_pct)
     else:
         repo_path = Path(repo_dir)
         if not repo_path.exists():
@@ -505,64 +576,76 @@ def run_1h_kronos_forecast(
         predictor = KronosPredictor(model, tokenizer, device="cpu", max_context=max_ctx)
 
         with torch.inference_mode():
-            # 确保 lookback + pred_len 不超过模型上下文限制，留出安全余量
-            safe_lb = min(lookback, len(df_1h), max(60, max_ctx - pred_len - 4))
-            use_df = df_1h.tail(safe_lb).reset_index(drop=True)
-            x_df = use_df[["open", "high", "low", "close", "volume"]].copy()
-            x_ts = use_df["timestamps"]
-            last_ts = x_ts.iloc[-1]
-            y_ts = pd.Series([last_ts + timedelta(hours=i + 1) for i in range(pred_len)])
-            last_p = float(use_df["close"].iloc[-1])
+            for tf_name, df_tf, lookback, pred_len, samples, step_td, thresh_pct in specs:
+                safe_lb = min(lookback, len(df_tf), max(60, max_ctx - pred_len - 4))
+                use_df = df_tf.tail(safe_lb).reset_index(drop=True)
+                x_df = use_df[["open", "high", "low", "close", "volume"]].copy()
+                x_ts = use_df["timestamps"]
+                last_ts = x_ts.iloc[-1]
+                y_ts = pd.Series([last_ts + step_td * (i + 1) for i in range(pred_len)])
+                last_p = float(use_df["close"].iloc[-1])
 
-            # 分批调用官方 predict_batch（例如 20 路分 2×10 并行），兼顾 CPU 速度与峰值内存安全
-            close_paths: List[List[float]] = []
-            t_total = time.time()
-            total_batches = math.ceil(n_samples / batch_size)
-            for b_idx in range(total_batches):
-                cur_batch = min(batch_size, n_samples - len(close_paths))
+                n_samples = max(1, samples)
+                close_paths: List[List[float]] = []
                 t0 = time.time()
-                pred_dfs = predictor.predict_batch(
-                    df_list=[x_df] * cur_batch,
-                    x_timestamp_list=[x_ts] * cur_batch,
-                    y_timestamp_list=[y_ts] * cur_batch,
-                    pred_len=pred_len,
-                    T=cfg["temperature"],
-                    top_p=cfg["top_p"],
-                    sample_count=1,
-                    verbose=False,
-                )
-                for pdf in pred_dfs:
-                    close_paths.append([round_tick(float(v)) for v in pdf["close"].tolist()])
-                del pred_dfs
+                while len(close_paths) < n_samples:
+                    cur_batch = min(max_batch, n_samples - len(close_paths))
+                    pred_dfs = predictor.predict_batch(
+                        df_list=[x_df] * cur_batch,
+                        x_timestamp_list=[x_ts] * cur_batch,
+                        y_timestamp_list=[y_ts] * cur_batch,
+                        pred_len=pred_len,
+                        T=cfg["temperature"],
+                        top_p=cfg["top_p"],
+                        sample_count=1,
+                        verbose=False,
+                    )
+                    for pdf in pred_dfs:
+                        close_paths.append([round_tick(float(v)) for v in pdf["close"].tolist()])
+                    del pred_dfs
+
+                results[tf_name] = _summarize_paths(close_paths, last_p, tf_name, thresh_pct)
                 print(
-                    f"[Kronos 1H] 批次 {b_idx + 1}/{total_batches} 完成 "
-                    f"({len(close_paths)}/{n_samples}路, 本批 {time.time() - t0:.1f}s)",
+                    f"[Kronos {tf_name}] 回看{safe_lb}根 预测{pred_len}根×{n_samples}并行({time.time() - t0:.1f}s) -> "
+                    f"{results[tf_name]['short_label']}({results[tf_name]['rhythm']}) "
+                    f"目标P50={results[tf_name]['pred_close']} [P25={results[tf_name]['pred_p25']}, P75={results[tf_name]['pred_p75']}]",
                     flush=True,
                 )
                 gc.collect()
 
-            k1h = _summarize_paths(close_paths, last_p, "1H", thresh_pct)
-            print(
-                f"[Kronos 1H] 回看{safe_lb}根 预测{pred_len}根×{n_samples}路(总计{time.time() - t_total:.1f}s) -> "
-                f"{k1h['short_label']}({k1h['rhythm']}) "
-                f"目标P50={k1h['pred_close']} [P25={k1h['pred_p25']}, P75={k1h['pred_p75']}]",
-                flush=True,
-            )
-
         del predictor, model, tokenizer
         gc.collect()
 
-    consensus_str = f"1H {k1h['short_label']}({k1h['rhythm']})"
+    k1h = results["1H"]
+    k15 = results["15m"]
+    k1d = results["1D"]
+
+    # 三周期 Kronos 综合方向
+    votes = {"BULL": 0, "BEAR": 0}
+    for w, res in [(2, k1h), (1, k15), (1, k1d)]:
+        if res["bias"] in votes:
+            votes[res["bias"]] += w
+
+    if votes["BULL"] >= 3 and votes["BEAR"] == 0:
+        overall_bias = "BULL"
+    elif votes["BEAR"] >= 3 and votes["BULL"] == 0:
+        overall_bias = "BEAR"
+    elif k1h["bias"] != "NEUTRAL" and votes[k1h["bias"]] > votes["BEAR" if k1h["bias"] == "BULL" else "BULL"]:
+        overall_bias = k1h["bias"]
+    else:
+        overall_bias = "NEUTRAL"
+
+    consensus_str = f"1H {k1h['short_label']}·15m {k15['short_label']}·1D {k1d['short_label']}"
 
     return {
         "kronos_ran": True,
-        "kronos_bias": k1h["bias"],
+        "kronos_bias": overall_bias,
         "kronos_consensus": consensus_str,
         "kronos_pred_close": k1h["pred_close"],
         "kronos_pred_high": k1h["pred_high"],
         "kronos_pred_low": k1h["pred_low"],
         "kronos_paths": k1h["paths"],  # 16 根 1H 预测轨（兼容手机端直接绘图）
-        "mtf": {"1H": k1h},
+        "mtf": results,
     }
 
 
@@ -858,7 +941,7 @@ def run_llm_synthesis(
     baseline: Dict[str, Any],
     provider: str,
 ) -> Dict[str, Any]:
-    """纯 Gemini 研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium）。"""
+    """纯 Gemini 三周期精准研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium）。"""
     if provider == "none":
         return baseline
 
@@ -867,24 +950,65 @@ def run_llm_synthesis(
     gemini_fb = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-helium").strip()
 
     if not gemini_key:
-        print("[LLM] 未配置 GEMINI_API_KEY，已安全降级为本地 1H 量化规则。", flush=True)
+        print("[LLM] 未配置 GEMINI_API_KEY，已安全降级为本地多周期量化规则。", flush=True)
         return baseline
 
+    def _pick_waypoints(tf_data: Dict[str, Any], steps: Tuple[int, ...]) -> List[Dict[str, Any]]:
+        pts = tf_data.get("paths", [])
+        if not pts:
+            return []
+        target_steps = set(steps) | {len(pts)}
+        return [pt for pt in pts if pt["step"] in target_steps]
+
+    k15 = kronos["mtf"]["15m"]
     k1h = kronos["mtf"]["1H"]
-    paths = k1h.get("paths", [])
-    waypoints = [pt for pt in paths if pt["step"] in (1, 4, 8, 12, len(paths))]
+    k1d = kronos["mtf"]["1D"]
+    t15, t1h, t1d = ind["tf"]["15m"], ind["tf"]["1H"], ind["tf"]["1D"]
+    last_p = ind["last_price"]
+    atr_1h = max(ind["atr_14"], 30.0)
+
+    def _score_dir(sc: int) -> str:
+        return "BULL" if sc >= 15 else ("BEAR" if sc <= -15 else "NEUTRAL")
+
+    alignment_summary = {
+        "quant_direction_by_tf": {
+            "1D": _score_dir(t1d["score"]),
+            "1H": _score_dir(t1h["score"]),
+            "15m": _score_dir(t15["score"]),
+            "mtf_weighted_score": ind["tech_score"],
+        },
+        "kronos_direction_by_tf": {
+            "1D": k1d["bias"],
+            "1H": k1h["bias"],
+            "15m": k15["bias"],
+            "kronos_overall_bias": kronos["kronos_bias"],
+        },
+        "kronos_1h_expected_move_pts": round(k1h["pred_close"] - last_p, 1),
+        "kronos_1h_expected_move_atr": round((k1h["pred_close"] - last_p) / atr_1h, 2),
+        "kronos_1h_p25_p75_spread_pts": round(k1h["pred_p75"] - k1h["pred_p25"], 1),
+        "kronos_15m_early_bias": k15["rhythm"],
+        "kronos_1d_macro_bias": f"{k1d['short_label']}({k1d['rhythm']}→{int(k1d['pred_close'])})",
+    }
 
     context_payload = {
         "contract": contract,
-        "timeframe": "1H",
         "mode": mode,
         "bar_time_cst": ind["bar_time"],
-        "last_price": ind["last_price"],
+        "last_price": last_p,
         "tick_size": 5,
         "key_levels_baseline": {"r1": ind["r1"], "r2": ind["r2"], "s1": ind["s1"], "s2": ind["s2"]},
-        "indicators_1h": ind["tf"]["1H"],
-        "kronos_1h_forecast": {k: v for k, v in k1h.items() if k != "paths"},
-        "kronos_1h_waypoints": waypoints,
+        "price_position": ind["price_position"],
+        "alignment_summary": alignment_summary,
+        "indicators_mtf": ind["tf"],
+        "kronos_mtf_forecast": {
+            tf: {k: v for k, v in data.items() if k != "paths"}
+            for tf, data in kronos["mtf"].items()
+        },
+        "kronos_waypoints": {
+            "15m": _pick_waypoints(k15, (1, 4, 8, 12)),
+            "1H": _pick_waypoints(k1h, (1, 4, 8, 12, 16)),
+            "1D": _pick_waypoints(k1d, (1, 3, 5)),
+        },
         "rule_engine_baseline": {
             "stance": baseline["stance"],
             "confidence": baseline["confidence"],
@@ -897,7 +1021,8 @@ def run_llm_synthesis(
         },
     }
     user_prompt = (
-        f"请综合以下上期所天然橡胶主力合约（{contract}）1H 量化数据与 Kronos-base（回看400根、{k1h['samples']}路采样、预测{k1h['pred_len']}根1H）路径分布，直接给出最终操作定性、走势研判与精简交易思路（严禁输出分析过程）：\n"
+        f"请综合以下上期所天然橡胶主力合约（{contract}）三周期（15m/1H/1D）量化指标、价格空间位置与 Kronos-base 三周期路径分布，"
+        "按决策矩阵严格研判，直接给出唯一操作定性、走势研判与精简交易思路（严禁输出分析过程与指标复述）：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
@@ -916,7 +1041,7 @@ def run_llm_synthesis(
         except Exception as exc:
             print(f"[LLM 警告] Gemini:{m} 失败: {exc}", file=sys.stderr, flush=True)
 
-    print("[LLM] Gemini 调用全部失败，已安全降级为本地 1H 量化规则。", flush=True)
+    print("[LLM] Gemini 调用全部失败，已安全降级为本地多周期量化规则。", flush=True)
     return baseline
 
 
@@ -1050,11 +1175,11 @@ def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_hi
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Kronos RU 天然橡胶主力合约 1H 高精度推演与 Gemini 研判")
+    parser = argparse.ArgumentParser(description="Kronos RU 天然橡胶主力合约三周期推演与 Gemini 精准研判")
     parser.add_argument("--mode", choices=["intraday", "review", "manual"], default="intraday")
-    parser.add_argument("--force", action="store_true", help="忽略初筛条件，强制运行 1H Kronos 并入库")
+    parser.add_argument("--force", action="store_true", help="忽略初筛条件，强制运行三周期 Kronos 并入库")
     parser.add_argument("--allow-duplicate", action="store_true", help="允许对同一根 K 线重复推演并覆盖写入")
-    parser.add_argument("--mock", action="store_true", help="使用本地模拟 1H 数据离线联调")
+    parser.add_argument("--mock", action="store_true", help="使用本地模拟三周期数据离线联调")
     parser.add_argument("--dry-run", action="store_true", help="仅打印结果，不写入 Supabase")
     parser.add_argument(
         "--llm",
@@ -1068,41 +1193,49 @@ def main() -> int:
 
     ru_symbol = os.getenv("RU_SYMBOL", RU_DEFAULT_SYMBOL).strip() or RU_DEFAULT_SYMBOL
     cfg = {
-        "lookback_1h": int(os.getenv("LOOKBACK_1H", "400")),
+        "lookback_1h": int(os.getenv("LOOKBACK_1H", "360")),
         "pred_len_1h": int(os.getenv("PRED_LEN_1H", "16")),
-        "samples_1h": int(os.getenv("SAMPLES_1H", "20")),
+        "samples_1h": int(os.getenv("SAMPLES_1H", "7")),
+        "lookback_15m": int(os.getenv("LOOKBACK_15M", "240")),
+        "pred_len_15m": int(os.getenv("PRED_LEN_15M", "12")),
+        "samples_15m": int(os.getenv("SAMPLES_15M", "5")),
+        "lookback_1d": int(os.getenv("LOOKBACK_1D", "100")),
+        "pred_len_1d": int(os.getenv("PRED_LEN_1D", "5")),
+        "samples_1d": int(os.getenv("SAMPLES_1D", "5")),
         "batch_size": int(os.getenv("KRONOS_BATCH_SIZE", "10")),
         "temperature": float(os.getenv("TEMPERATURE", "0.75")),
         "top_p": float(os.getenv("TOP_P", "0.9")),
     }
 
     if args.mock:
-        contract, df_1h = generate_mock_data(bars_1h=cfg["lookback_1h"])
+        contract, df_15m, df_1h, df_1d = generate_mock_data()
     else:
         tq_user = os.getenv("TQ_USER", "").strip()
         tq_pass = os.getenv("TQ_PASS", "").strip()
         if not tq_user or not tq_pass:
             print("[ERROR] 请配置 TQ_USER 和 TQ_PASS", file=sys.stderr)
             return 1
-        contract, df_1h = fetch_ru_from_tqsdk(
+        contract, df_15m, df_1h, df_1d = fetch_ru_from_tqsdk(
             tq_user,
             tq_pass,
             mode=args.mode,
             symbol=ru_symbol,
-            bars_1h=cfg["lookback_1h"],
+            bars_15m=max(280, cfg["lookback_15m"] + 40),
+            bars_1h=max(400, cfg["lookback_1h"] + 32),
+            bars_1d=max(120, cfg["lookback_1d"] + 20),
         )
 
-    ind = compute_1h_indicators(df_1h)
+    ind = compute_mtf_indicators(df_15m, df_1h, df_1d)
     print(
-        f"[行情] {contract} (1H×{len(df_1h)}根) @ {ind['bar_time']} 现价={ind['last_price']} "
-        f"1H通道={ind['donchian_signal']} 量比={ind['vol_ratio']} "
-        f"量仓={ind['oi_price_state']} 技术分={ind['tech_score']} 触发={ind['triggered']}",
+        f"[行情] {contract} (15m×{len(df_15m)} / 1H×{len(df_1h)} / 1D×{len(df_1d)}) @ {ind['bar_time']} "
+        f"现价={ind['last_price']} 1H通道={ind['donchian_signal']} 量比={ind['vol_ratio']} "
+        f"量仓={ind['oi_price_state']} 综合分={ind['tech_score']} 触发={ind['triggered']}",
         flush=True,
     )
 
     should_run = args.force or (args.mode in ("review", "manual")) or ind["triggered"]
     if not should_run:
-        print("[跳过] 盘中 1H 无右侧突破/量仓异动，跳过推演。", flush=True)
+        print("[跳过] 盘中三周期均无右侧突破/量仓异动，跳过推演。", flush=True)
         return 0
 
     sb_url = os.getenv("SUPABASE_URL", "").strip()
@@ -1123,8 +1256,10 @@ def main() -> int:
         )
         return 0
 
-    kronos = run_1h_kronos_forecast(
+    kronos = run_mtf_kronos_forecast(
+        df_15m=df_15m,
         df_1h=df_1h,
+        df_1d=df_1d,
         repo_dir=os.getenv("KRONOS_REPO_DIR", str(Path(__file__).resolve().parent / "Kronos")),
         model_id=os.getenv("KRONOS_MODEL_ID", "NeoQuasar/Kronos-base"),
         tokenizer_id=os.getenv("KRONOS_TOKENIZER_ID", "NeoQuasar/Kronos-Tokenizer-base"),
@@ -1151,7 +1286,7 @@ def main() -> int:
         return 1
 
     push_to_supabase(sb_url, sb_key, record)
-    print("[成功] 1H 主力合约推演信号已同步写入 Supabase (public.ru_signals)。", flush=True)
+    print("[成功] 三周期主力合约推演信号已同步写入 Supabase (public.ru_signals)。", flush=True)
     return 0
 
 

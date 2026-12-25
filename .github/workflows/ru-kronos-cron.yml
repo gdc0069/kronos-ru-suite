@@ -16,7 +16,7 @@ on:
           - intraday
           - manual
       force:
-        description: '忽略初筛，强制运行 1H 主力 Kronos-base 并写入 Supabase'
+        description: '忽略初筛，强制运行三周期 Kronos-base 并写入 Supabase'
         required: false
         default: true
         type: boolean
@@ -70,7 +70,7 @@ jobs:
           rm -rf backend/Kronos
           git clone --depth 1 https://github.com/shiyu-coder/Kronos.git backend/Kronos
 
-      - name: Run Kronos-base (102M) 1H Main (400×20→16) + Gemini & Sync to Supabase
+      - name: Run Kronos-base (102M) Multi-Timeframe (15m/1H/1D) + Gemini & Sync to Supabase
         env:
           TQ_USER: ${{ secrets.TQ_USER }}
           TQ_PASS: ${{ secrets.TQ_PASS }}
@@ -85,9 +85,15 @@ jobs:
           KRONOS_TOKENIZER_ID: NeoQuasar/Kronos-Tokenizer-base
           PYTHONUNBUFFERED: "1"
           RU_SYMBOL: "KQ.m@SHFE.ru"
-          LOOKBACK_1H: "400"
+          LOOKBACK_1H: "360"
           PRED_LEN_1H: "16"
-          SAMPLES_1H: "20"
+          SAMPLES_1H: "7"
+          LOOKBACK_15M: "240"
+          PRED_LEN_15M: "12"
+          SAMPLES_15M: "5"
+          LOOKBACK_1D: "100"
+          PRED_LEN_1D: "5"
+          SAMPLES_1D: "5"
           KRONOS_BATCH_SIZE: "10"
           TEMPERATURE: "0.75"
           TOP_P: "0.9"
