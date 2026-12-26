@@ -9,7 +9,7 @@ create table if not exists public.ru_signals (
     timeframe text not null default '1H',       -- 周期：1H / 1D
     mode text not null default 'intraday',      -- intraday(盘中异动) / review(收盘复盘) / manual
 
-    direction text not null check (direction in ('LONG', 'SHORT', 'WAIT')),
+    direction text not null check (direction in ('LONG', 'SHORT', 'BOTH', 'WAIT')),
     confidence integer not null default 50 check (confidence >= 0 and confidence <= 100),
     last_price numeric(10, 2) not null,
 

@@ -130,6 +130,7 @@ public class SignalModel {
     public String resolvedStance() {
         if ("LONG".equals(direction)) return "LONG";
         if ("SHORT".equals(direction)) return "SHORT";
+        if ("BOTH".equals(direction)) return "BOTH";
         if (summaryText != null && (summaryText.contains("多空均可") || summaryText.contains("高抛低吸"))) {
             return "BOTH";
         }

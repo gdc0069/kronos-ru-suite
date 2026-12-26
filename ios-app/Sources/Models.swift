@@ -81,6 +81,7 @@ struct RUSignal: Codable, Identifiable {
     var resolvedStance: String {
         if direction == "LONG" { return "LONG" }
         if direction == "SHORT" { return "SHORT" }
+        if direction == "BOTH" { return "BOTH" }
         if summaryText.contains("多空均可") || summaryText.contains("高抛低吸") {
             return "BOTH"
         }

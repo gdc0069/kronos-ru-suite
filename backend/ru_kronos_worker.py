@@ -46,12 +46,13 @@ LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合
    - 15m（精准择时器）：利用 15m 结构与 Kronos 15m 未来 3 小时路径拐点，确定是“现价附近直接轻仓介入”还是“等回踩/反抽至更优位置挂单”，避免追在短线极值点。
 2. 量仓真伪过滤（针对橡胶高假突破特性）：
    - 放量增仓（量比>=1.2 且持仓增加）顺向突破 → 真突破概率高，支持顺势单边（`LONG` / `SHORT`）。
+   - **放量增仓破位熔断**：当 `breakout_conflict.active == true`（强放量增仓突破与 Kronos 反向顶牛）时，**严禁输出 `BOTH`（高抛低吸）或逆突破方向的单边反手单**，必须强制降级为 `FLAT`（空仓观望，置信度 <= 55），防止在资金暴力突破时逆势挂边界单被瞬间扫损。
    - 缩量或减仓反弹/阴跌 → 假突破/诱多诱空概率高，严禁追单；要么等贴近强支撑/阻力再做（回踩低多/反抽高空），要么转为 `BOTH` 或 `FLAT`。
 3. 唯一操作定性 `stance`（四选一，严禁自相矛盾）：
    - `LONG`（做多）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏多或回踩强支撑看涨，**只做多、不做空**。
    - `SHORT`（做空）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏空或反抽强阻力看跌，**只做空、不做多**。
-   - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR），边界清晰无放量突破，**高抛低吸（贴近 S1/P25 低多 + 贴近 R1/P75 高空，严禁在区间中轴半山腰给进场价）**。
-   - `FLAT`（空仓观望）：三周期严重顶牛撕裂、或区间极窄（空间不足 1.5×ATR 无盈亏比）、或急拉急跌远离防守位，**不开仓，只给向上/向下破位确认价**。
+   - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR），边界清晰且**无放量增仓破位冲突**，**高抛低吸（贴近 S1/P25 低多 + 贴近 R1/P75 高空，严禁在区间中轴半山腰给进场价）**。
+   - `FLAT`（空仓观望）：放量增仓破位与模型反向顶牛、三周期严重撕裂、区间极窄（空间不足 1.5×ATR 无盈亏比）或急拉急跌远离防守位，**不开仓，只给向上/向下破位确认价**。
 4. 点位精修标准（提高实战命中率与盈亏比）：
    - 进场区间：结合 15m 预计拐点与 1H 关键位给出紧凑可成交区间（宽度约 20~50 点），拒绝脱离盘面或半山腰追单。
    - 止损位：设在 1H 结构失效位外侧留 0.3~0.5×ATR 缓冲（避开橡胶常规扫损毛刺）。
@@ -680,6 +681,52 @@ def _format_conclusion_text(
     return "\n".join(lines).strip()
 
 
+def stance_to_direction(stance: str) -> str:
+    """将四态定性映射为数据库 direction 字段：LONG / SHORT / BOTH / WAIT(对应 FLAT)。"""
+    st = (stance or "FLAT").upper().strip()
+    if st in ("LONG", "SHORT", "BOTH"):
+        return st
+    return "WAIT"
+
+
+def detect_breakout_conflict(ind: Dict[str, Any], kronos: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    放量增仓真突破 vs Kronos 反向顶牛熔断检测：
+    当 1H 出现 Donchian 破位 + 强放量(量比>=1.8) + 显著增仓(单根>=3000手或5根增仓>=2.5%)，
+    却与 Kronos 综合方向相反时，严禁降级为 BOTH 高抛低吸或逆势反手，必须强制熔断为 FLAT 观望。
+    """
+    dc_sig = str(ind.get("donchian_signal", "NONE")).upper()
+    vol_ratio = float(ind.get("vol_ratio", 0.0) or 0.0)
+    oi_chg = float(ind.get("oi_change", 0.0) or 0.0)
+    oi_pct = float(ind.get("oi_change_pct", 0.0) or 0.0)
+    k_bias = str(kronos.get("kronos_bias", "NEUTRAL")).upper()
+
+    strong_flow = (vol_ratio >= 1.8) and (oi_chg >= 3000.0 or oi_pct >= 2.5)
+    if dc_sig == "BREAK_UP" and strong_flow and k_bias == "BEAR":
+        return {
+            "active": True,
+            "type": "BULL_BREAKOUT_VS_KRONOS_BEAR",
+            "blocked_stances": ["BOTH", "SHORT"],
+            "max_confidence": 55,
+            "warning": "放量增仓向上突破与模型看跌顶牛，触发熔断观望：严禁逆势挂边界空单，待站稳确认或回踩企稳后再顺势应对。",
+        }
+    if dc_sig == "BREAK_DOWN" and strong_flow and k_bias == "BULL":
+        return {
+            "active": True,
+            "type": "BEAR_BREAKOUT_VS_KRONOS_BULL",
+            "blocked_stances": ["BOTH", "LONG"],
+            "max_confidence": 55,
+            "warning": "放量增仓向下破位与模型看涨顶牛，触发熔断观望：严禁逆势挂边界多单，待反抽受阻或跌破确认后再顺势应对。",
+        }
+    return {
+        "active": False,
+        "type": "NONE",
+        "blocked_stances": [],
+        "max_confidence": 95,
+        "warning": "",
+    }
+
+
 def build_rule_baseline(
     contract: str, mode: str, ind: Dict[str, Any], kronos: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -689,19 +736,24 @@ def build_rule_baseline(
     score = ind["tech_score"]
     k_bias = kronos["kronos_bias"]
     k1h = kronos["mtf"]["1H"]
+    conflict = detect_breakout_conflict(ind, kronos)
 
     stance = "FLAT"
-    if score >= 28 and k_bias != "BEAR":
+    if conflict["active"]:
+        stance = "FLAT"
+    elif score >= 28 and k_bias != "BEAR":
         stance = "LONG"
     elif score <= -28 and k_bias != "BULL":
         stance = "SHORT"
     elif (ind["r1"] - ind["s1"]) >= max(2.0 * atr, 220.0):
         stance = "BOTH"
 
-    direction = stance if stance in ("LONG", "SHORT") else "WAIT"
+    direction = stance_to_direction(stance)
 
     confidence = min(90, max(35, 50 + abs(score) // 2))
-    if (stance == "LONG" and k_bias == "BULL") or (stance == "SHORT" and k_bias == "BEAR"):
+    if conflict["active"]:
+        confidence = min(conflict["max_confidence"], 50)
+    elif (stance == "LONG" and k_bias == "BULL") or (stance == "SHORT" and k_bias == "BEAR"):
         confidence = min(94, confidence + 14)
     elif stance in ("BOTH", "FLAT"):
         confidence = min(68, max(40, 55 - abs(score) // 4))
@@ -763,12 +815,27 @@ def build_rule_baseline(
         tp1 = 0.0
         tp2 = 0.0
         rr_ratio = 0.0
-        trend_outlook = f"方向暂不明朗（{k1h['rhythm']}），缺乏高盈亏比单边空间。"
-        trading_plan = (
-            f"• 当前不开仓，保持空仓等待方向选择\n"
-            f"• 站稳 {int(ind['r1'])} 上方再看多，跌破 {int(ind['s1'])} 下方再看空"
-        )
-        risk_note = "无明确优势不开仓，严防假突破与夜盘跳空。"
+        if conflict["active"]:
+            if conflict["type"] == "BULL_BREAKOUT_VS_KRONOS_BEAR":
+                trend_outlook = f"资金放量增仓上破但短线波动加剧，暂保持空仓观察 {int(ind['r1'])} 站稳与 {int(ind['s1'])} 回踩表现。"
+                trading_plan = (
+                    f"• 当前触发破位熔断，暂不开仓，严禁逆势挂高空单\n"
+                    f"• 若放量站稳 {int(ind['r1'])} 上方或缩量回踩 {int(ind['s1'])} 企稳，再顺势低多"
+                )
+            else:
+                trend_outlook = f"资金放量增仓下破但短线波动加剧，暂保持空仓观察 {int(ind['s1'])} 承压与 {int(ind['r1'])} 反抽表现。"
+                trading_plan = (
+                    f"• 当前触发破位熔断，暂不开仓，严禁逆势挂低多单\n"
+                    f"• 若放量跌破 {int(ind['s1'])} 下方或缩量反抽 {int(ind['r1'])} 受阻，再顺势高空"
+                )
+            risk_note = conflict["warning"]
+        else:
+            trend_outlook = f"方向暂不明朗（{k1h['rhythm']}），缺乏高盈亏比单边空间。"
+            trading_plan = (
+                f"• 当前不开仓，保持空仓等待方向选择\n"
+                f"• 站稳 {int(ind['r1'])} 上方再看多，跌破 {int(ind['s1'])} 下方再看空"
+            )
+            risk_note = "无明确优势不开仓，严防假突破与夜盘跳空。"
 
     summary = _format_conclusion_text(
         stance, trend_outlook, trading_plan, ind["r1"], ind["r2"], ind["s1"], ind["s2"]
@@ -821,15 +888,28 @@ def _call_gemini(api_key: str, model_name: str, user_prompt: str) -> Dict[str, A
 
 
 def _validate_and_merge_llm(
-    llm_out: Dict[str, Any], baseline: Dict[str, Any], last_price: float, llm_tag: str
+    llm_out: Dict[str, Any],
+    baseline: Dict[str, Any],
+    last_price: float,
+    llm_tag: str,
+    conflict: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """程序级风控护栏：5元/吨取整、几何校验、四态定性映射与极简结果格式化（不限字数不截断）。"""
+    """程序级风控护栏：5元/吨取整、几何校验、放量破位熔断、四态定性映射与极简结果格式化（不限字数不截断）。"""
     stance = str(llm_out.get("stance", baseline.get("stance", "FLAT"))).upper().strip()
     if stance not in ("LONG", "SHORT", "BOTH", "FLAT"):
         stance = baseline.get("stance", "FLAT")
 
-    direction = stance if stance in ("LONG", "SHORT") else "WAIT"
     confidence = int(max(10, min(95, int(llm_out.get("confidence", baseline["confidence"])))))
+
+    # 放量增仓破位熔断护栏：即使模型试图输出 BOTH 高抛低吸或逆突破反手，程序级强制降级为 FLAT
+    conflict_triggered = False
+    if conflict and conflict.get("active"):
+        confidence = min(confidence, int(conflict.get("max_confidence", 55)))
+        if stance in conflict.get("blocked_stances", []):
+            stance = "FLAT"
+            conflict_triggered = True
+
+    direction = stance_to_direction(stance)
 
     entry_low = round_tick(float(llm_out.get("entry_low", 0) or 0))
     entry_high = round_tick(float(llm_out.get("entry_high", 0) or 0))
@@ -908,7 +988,13 @@ def _validate_and_merge_llm(
     trading_plan = str(llm_out.get("trading_plan", "")).strip()
     risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
 
-    if trend_outlook and trading_plan:
+    if conflict_triggered:
+        # 被熔断拦截时，改用安全观望方案，避免残余逆势挂单指令出现在战报中
+        summary = baseline["summary_text"]
+        risk_note = conflict["warning"]
+    elif trend_outlook and trading_plan:
+        if conflict and conflict.get("active") and conflict.get("warning") not in risk_note:
+            risk_note = conflict["warning"]
         summary = _format_conclusion_text(stance, trend_outlook, trading_plan, r1, r2, s1, s2)
     else:
         summary = baseline["summary_text"]
@@ -966,6 +1052,7 @@ def run_llm_synthesis(
     t15, t1h, t1d = ind["tf"]["15m"], ind["tf"]["1H"], ind["tf"]["1D"]
     last_p = ind["last_price"]
     atr_1h = max(ind["atr_14"], 30.0)
+    conflict = detect_breakout_conflict(ind, kronos)
 
     def _score_dir(sc: int) -> str:
         return "BULL" if sc >= 15 else ("BEAR" if sc <= -15 else "NEUTRAL")
@@ -983,6 +1070,7 @@ def run_llm_synthesis(
             "15m": k15["bias"],
             "kronos_overall_bias": kronos["kronos_bias"],
         },
+        "breakout_conflict": conflict,
         "kronos_1h_expected_move_pts": round(k1h["pred_close"] - last_p, 1),
         "kronos_1h_expected_move_atr": round((k1h["pred_close"] - last_p) / atr_1h, 2),
         "kronos_1h_p25_p75_spread_pts": round(k1h["pred_p75"] - k1h["pred_p25"], 1),
@@ -1031,7 +1119,7 @@ def run_llm_synthesis(
         try:
             print(f"[LLM] 调用 Gemini:{m}...", flush=True)
             raw = _call_gemini(gemini_key, m, user_prompt)
-            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini")
+            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini", conflict=conflict)
             print(
                 f"[LLM Gemini 研判成功] 模型={m} 定性={plan['stance']}({plan['confidence']}%) | "
                 + plan["summary_text"].replace("\n", " / "),
@@ -1135,6 +1223,21 @@ def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_hi
     endpoint = f"{base}/rest/v1/ru_signals"
     headers = _supabase_headers(service_key)
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=15)
+    if (
+        resp.status_code == 400
+        and payload.get("direction") == "BOTH"
+        and ("23514" in resp.text or "direction" in resp.text)
+    ):
+        # 兼容尚未执行 supabase/migrate_add_both_direction.sql 的旧表约束，自动降级为 WAIT 重试
+        fallback_payload = dict(payload)
+        fallback_payload["direction"] = "WAIT"
+        print(
+            "[兼容提示] Supabase 仍为旧版 direction 约束（不含 BOTH），已自动兼容写入 WAIT。"
+            "建议在 SQL Editor 执行 supabase/migrate_add_both_direction.sql 以正式启用 BOTH 状态。",
+            file=sys.stderr,
+            flush=True,
+        )
+        resp = requests.post(endpoint, headers=headers, json=fallback_payload, timeout=15)
     if resp.status_code not in (200, 201, 204):
         raise RuntimeError(f"Supabase 写入失败 ({resp.status_code}): {resp.text}")
 
