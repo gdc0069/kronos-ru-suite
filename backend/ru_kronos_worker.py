@@ -31,40 +31,43 @@ RU_DEFAULT_SYMBOL = "KQ.m@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
 LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合约）多周期量化交易决策专家。
-你会收到经过精确预计算的四大决策输入：
+你会收到经过精确预计算的六大决策输入：
 1) 三周期量化指标（1D 大方向 / 1H 主操作周期 / 15m 进场择时：均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR）；
 2) 价格空间位置（当前价在 1H 通道内的分位、距 R1/S1 的点数与 ATR 倍数、区间宽度）；
 3) 三周期 Kronos-base 蒙特卡洛预测分布与路径拐点（15m 未来3H×5路、1H 未来16H×7路、1D 未来5日×5路 的 P25/P50/P75）；
-4) 三周期共振摘要（量化 vs Kronos 方向一致性、预期波幅与空间比）。
+4) 三周期共振摘要（量化 vs Kronos 方向一致性、放量破位熔断状态 `breakout_conflict`、预期波幅）；
+5) 上期所/上期能源四维盘后上下文 `shfe_market_context`（RU/NR/BR 主力强弱与跨品种价差、前20席位龙虎榜净多空边际变化、注册仓单增减、当月产区季节性物候）；
+6) 近期历史信号履约反馈 `recent_signals_feedback`（用于识别 Kronos 连续均值回归误判或前次边界已被突破，及时动态修正策略）。
 
-你的任务：在内部严格执行以下【精准决策矩阵】完成综合研判，**绝对不要输出任何分析推导过程或指标复述**，只直接交付清晰、果断、精简扼要的**最终结论与交易思路**。
+你的任务：在内部严格执行以下【精准决策矩阵】完成综合研判，**绝对不要输出冗长推导过程或枯燥指标堆砌**，只直接交付清晰、果断、按实战分级样式排版的**最终结论与可执行策略**。
 
-【内部精准决策矩阵（只在脑中执行，严禁写进输出）】
+【内部精准决策矩阵（只在脑中执行，严禁长篇复述）】
 1. 多周期权重与分工（大周期定势 → 主周期定策略 → 小周期定买点）：
    - 1D（大方向过滤器）：日线与 Kronos 1D 同向时，严禁逆大势重仓开单；日线震荡时优先按 1H 区间边界操作。
    - 1H（主交易级别）：决定核心操作定性（`stance`）、止损结构位与目标 T1/T2。
    - 15m（精准择时器）：利用 15m 结构与 Kronos 15m 未来 3 小时路径拐点，确定是“现价附近直接轻仓介入”还是“等回踩/反抽至更优位置挂单”，避免追在短线极值点。
-2. 量仓真伪过滤（针对橡胶高假突破特性）：
+2. 量仓真伪与四维共振过滤（针对橡胶高假突破与板块联动特性）：
    - 放量增仓（量比>=1.2 且持仓增加）顺向突破 → 真突破概率高，支持顺势单边（`LONG` / `SHORT`）。
    - **放量增仓破位熔断**：当 `breakout_conflict.active == true`（强放量增仓突破与 Kronos 反向顶牛）时，**严禁输出 `BOTH`（高抛低吸）或逆突破方向的单边反手单**，必须强制降级为 `FLAT`（空仓观望，置信度 <= 55），防止在资金暴力突破时逆势挂边界单被瞬间扫损。
-   - 缩量或减仓反弹/阴跌 → 假突破/诱多诱空概率高，严禁追单；要么等贴近强支撑/阻力再做（回踩低多/反抽高空），要么转为 `BOTH` 或 `FLAT`。
+   - **跨品种与席位校准**：若 `BR`（合成胶）放量增仓强势领涨或 `RU` 注册仓单处于低位，做空必须叠加“缩量/减仓滞涨”过滤条件且严防逼空；若 `RU` 前20席位净多大幅减少而价格冲高，严禁在通道高位追多。
+   - **历史信号自纠偏**：若 `recent_signals_feedback` 显示近期 Kronos 持续看空但实盘不断突破上沿，须提高逆势高空门槛并给足止损缓冲。
 3. 唯一操作定性 `stance`（四选一，严禁自相矛盾）：
    - `LONG`（做多）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏多或回踩强支撑看涨，**只做多、不做空**。
    - `SHORT`（做空）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏空或反抽强阻力看跌，**只做空、不做多**。
    - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR），边界清晰且**无放量增仓破位冲突**，**高抛低吸（贴近 S1/P25 低多 + 贴近 R1/P75 高空，严禁在区间中轴半山腰给进场价）**。
    - `FLAT`（空仓观望）：放量增仓破位与模型反向顶牛、三周期严重撕裂、区间极窄（空间不足 1.5×ATR 无盈亏比）或急拉急跌远离防守位，**不开仓，只给向上/向下破位确认价**。
 4. 点位精修标准（提高实战命中率与盈亏比）：
-   - 进场区间：结合 15m 预计拐点与 1H 关键位给出紧凑可成交区间（宽度约 20~50 点），拒绝脱离盘面或半山腰追单。
-   - 止损位：设在 1H 结构失效位外侧留 0.3~0.5×ATR 缓冲（避开橡胶常规扫损毛刺）。
+   - 进场区间：结合 15m 预计拐点、1H 关键位、前日结算/收盘位与 Kronos 预测终点给出紧凑共振区间（宽度约 20~50 点），拒绝脱离盘面或半山腰追单。
+   - 止损位：设在 1H 结构失效位外侧留 0.5~1.1×ATR 缓冲（避开橡胶常规扫损毛刺）。
    - 止盈位：T1 取 Kronos 1H P50 与最近强阻/支的保守交集（优先确保高兑现率且盈亏比 >= 1.5），T2 取 P75/P25 或次级关键位。
    - 所有非 0 价格必须是 5 的整数倍；做多满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`，做空满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`。
 
-【输出风格硬性纪律】
-- **零废话、零过程**：严禁出现“因为15m/1H/1D均线…量比…MACD…RSI…持仓…模型与指标分歧…”等任何推理过程或指标罗列！
-- **绝对不自相矛盾**：`LONG` 只写做多；`SHORT` 只写做空；`BOTH` 分两行写清「低多」与「高空」；`FLAT` 只写不开仓与破位观察价（entry/stop_loss/tp1/tp2 填 0）。
-- **精简扼要（不限字数但不准啰嗦）**：
-  - `trend_outlook`：1~2 句直给短中线具体走势节奏与目标区（融合 15m 先行拐点 + 1H 主波段 + 1D 大方向，只说结论）。
-  - `trading_plan`：分点换行，每点一句话直给进场条件与区间、止损、目标 T1/T2，3 秒看懂怎么执行。
+【输出风格硬性纪律（对齐移动端实战卡片样式）】
+- **零废话、直奔边界与执行**：严禁写长篇指标流水账；必须让交易员 5 秒看懂当前所处区间分位、为什么不能追单、以及每个策略的共振依据与失效红线。
+- **绝对不自相矛盾**：`LONG` 只写做多；`SHORT` 只写做空；`BOTH` 按优先级分「1. 最优性价比策略」与「2. 右侧条件策略」两段写清；`FLAT` 只写不开仓与破位观察价（entry/stop_loss/tp1/tp2 填 0）。
+- **固定精炼结构**：
+  - `trend_outlook`：1~2 句直给现价在区间中的分位（例如“最新价 X 处于 S1~R1 震荡区间的 XX% 位置，严禁半山腰追单”）+ 核心资金/跨品种/仓单定调。
+  - `trading_plan`：分点编号换行（如 `1. 最优性价比策略（...）：` / `• 关注区间：...（写明共振位）` / `• 防守止损：...；目标 T1 ... / T2 ...` / `• 失效红线：...`），同时附一句当前 ATR 下的单手风险与仓位提醒。
 
 严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 或额外文字。"""
 
@@ -1026,6 +1029,8 @@ def run_llm_synthesis(
     kronos: Dict[str, Any],
     baseline: Dict[str, Any],
     provider: str,
+    market_ctx: Optional[Dict[str, Any]] = None,
+    recent_signals: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """纯 Gemini 三周期精准研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium）。"""
     if provider == "none":
@@ -1087,6 +1092,8 @@ def run_llm_synthesis(
         "key_levels_baseline": {"r1": ind["r1"], "r2": ind["r2"], "s1": ind["s1"], "s2": ind["s2"]},
         "price_position": ind["price_position"],
         "alignment_summary": alignment_summary,
+        "shfe_market_context": market_ctx or {"available": False},
+        "recent_signals_feedback": recent_signals or [],
         "indicators_mtf": ind["tf"],
         "kronos_mtf_forecast": {
             tf: {k: v for k, v in data.items() if k != "paths"}
@@ -1109,8 +1116,8 @@ def run_llm_synthesis(
         },
     }
     user_prompt = (
-        f"请综合以下上期所天然橡胶主力合约（{contract}）三周期（15m/1H/1D）量化指标、价格空间位置与 Kronos-base 三周期路径分布，"
-        "按决策矩阵严格研判，直接给出唯一操作定性、走势研判与精简交易思路（严禁输出分析过程与指标复述）：\n"
+        f"请综合以下上期所天然橡胶主力合约（{contract}）三周期（15m/1H/1D）量化指标、Kronos-base 路径分布、"
+        "上期所四维行情/龙虎榜/仓单上下文与近期历史信号反馈，按决策矩阵严格研判，直接按移动端实战分级样式交付唯一操作定性、走势研判与可执行策略：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
@@ -1215,6 +1222,49 @@ def has_existing_bar_in_supabase(
     except Exception as exc:
         print(f"[去重警告] 查询 Supabase 历史记录失败（将继续执行推演）: {exc}", file=sys.stderr, flush=True)
     return False
+
+
+def fetch_recent_signals_from_supabase(
+    url: str, api_key: str, current_price: float, limit: int = 3
+) -> List[Dict[str, Any]]:
+    """拉取最近 N 条历史信号并与当前价对比，辅助 Gemini 识别 Kronos 均值回归偏差并动态修偏。"""
+    base = url.rstrip("/")
+    endpoint = f"{base}/rest/v1/ru_signals"
+    headers = _supabase_headers(api_key)
+    try:
+        resp = requests.get(
+            endpoint,
+            headers=headers,
+            params={
+                "select": "id,bar_time,contract,direction,confidence,last_price,entry_low,entry_high,kronos_bias,kronos_pred_close",
+                "order": "created_at.desc,id.desc",
+                "limit": str(limit),
+            },
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        rows = resp.json()
+        if not isinstance(rows, list):
+            return []
+        feedback = []
+        for r in rows:
+            sig_p = float(r.get("last_price") or 0)
+            pred_c = float(r.get("kronos_pred_close") or 0)
+            feedback.append({
+                "id": r.get("id"),
+                "bar_time": r.get("bar_time"),
+                "direction": r.get("direction"),
+                "signal_price": sig_p,
+                "kronos_bias": r.get("kronos_bias"),
+                "kronos_pred_close": pred_c,
+                "actual_move_since_signal_pts": round(current_price - sig_p, 1) if sig_p > 0 else 0.0,
+                "pred_error_pts": round(current_price - pred_c, 1) if pred_c > 0 else 0.0,
+            })
+        return feedback
+    except Exception as exc:
+        print(f"[历史反馈警告] 拉取近期信号失败（忽略继续）: {exc}", file=sys.stderr, flush=True)
+        return []
 
 
 def push_to_supabase(url: str, service_key: str, payload: Dict[str, Any], max_history: int = 5) -> None:
@@ -1371,8 +1421,36 @@ def main() -> int:
     )
 
     baseline = build_rule_baseline(contract, args.mode, ind, kronos)
+    market_ctx: Dict[str, Any] = {"available": False}
+    if not args.mock:
+        try:
+            from shfe_market_context import fetch_shfe_market_context
+
+            market_ctx = fetch_shfe_market_context(now_shanghai())
+            if market_ctx.get("available"):
+                print(
+                    f"[四维上下文] 日报={market_ctx.get('quotes_date')} "
+                    f"价差={market_ctx.get('cross_spreads')} 仓单日期={market_ctx.get('receipts_date')}",
+                    flush=True,
+                )
+        except Exception as exc:
+            print(f"[四维上下文警告] 抓取上期所日报失败（降级继续）: {exc}", file=sys.stderr, flush=True)
+
+    recent_signals: List[Dict[str, Any]] = []
+    if not args.mock and sb_url and sb_key:
+        recent_signals = fetch_recent_signals_from_supabase(sb_url, sb_key, ind["last_price"], limit=3)
+
     llm_provider = args.llm or os.getenv("LLM_PROVIDER", "gemini").strip().lower()
-    final_plan = run_llm_synthesis(contract, args.mode, ind, kronos, baseline, llm_provider)
+    final_plan = run_llm_synthesis(
+        contract,
+        args.mode,
+        ind,
+        kronos,
+        baseline,
+        llm_provider,
+        market_ctx=market_ctx,
+        recent_signals=recent_signals,
+    )
 
     record = build_final_record(contract, args.mode, ind, kronos, final_plan)
     print(f"\n--- 精简战报（来源: {final_plan['llm_tag']} | 字数: {len(record['summary_text'])}）---")
