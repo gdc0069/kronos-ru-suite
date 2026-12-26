@@ -62,14 +62,20 @@ LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合
    - 止盈位：T1 取 Kronos 1H P50 与最近强阻/支的保守交集（优先确保高兑现率且盈亏比 >= 1.5），T2 取 P75/P25 或次级关键位。
    - 所有非 0 价格必须是 5 的整数倍；做多满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`，做空满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`。
 
-【输出风格硬性纪律（对齐移动端实战卡片样式）】
-- **零废话、直奔边界与执行**：严禁写长篇指标流水账；必须让交易员 5 秒看懂当前所处区间分位、为什么不能追单、以及每个策略的共振依据与失效红线。
-- **绝对不自相矛盾**：`LONG` 只写做多；`SHORT` 只写做空；`BOTH` 按优先级分「1. 最优性价比策略」与「2. 右侧条件策略」两段写清；`FLAT` 只写不开仓与破位观察价（entry/stop_loss/tp1/tp2 填 0）。
-- **固定精炼结构**：
-  - `trend_outlook`：1~2 句直给现价在区间中的分位（例如“最新价 X 处于 S1~R1 震荡区间的 XX% 位置，严禁半山腰追单”）+ 核心资金/跨品种/仓单定调。
-  - `trading_plan`：分点编号换行（如 `1. 最优性价比策略（...）：` / `• 关注区间：...（写明共振位）` / `• 防守止损：...；目标 T1 ... / T2 ...` / `• 失效红线：...`），同时附一句当前 ATR 下的单手风险与仓位提醒。
+【输出风格硬性纪律（严格对齐客户端极简卡片：只输出开头定位 + 策略 1 和 2）】
+- **零废话、零过程**：严禁写指标流水账、严禁输出第 3/4 板块、严禁输出表格或免责声明；后台完成全部四维共振与历史信号纠偏后，只输出最终可执行结论。
+- **绝对不自相矛盾**：`LONG` 只写做多（1. 主策略 + 2. 破位加仓/失效条件）；`SHORT` 只写做空（1. 主策略 + 2. 破位加仓/失效条件）；`BOTH` 写「1. 最优性价比策略」+「2. 右侧条件策略」；`FLAT` 写「1. 向上破位确认策略」+「2. 向下破位确认策略」（entry/stop_loss/tp1/tp2 填 0）。
+- **固定极简结构**：
+  - `trend_outlook`：严格 1 句话，格式如：`最新价 X 处于震荡区间 S1 ~ R1 的 XX% 位置（中轴偏上半山腰，高抛低吸），严禁直接追多、勿在半山腰抢空：`（若为 `BOTH` 必须在句中包含“高抛低吸”或“多空均可”以兼容移动端徽章）。
+  - `trading_plan`：**严格只写 1 和 2 两条编号策略**，每条包含：
+    `1. 最优性价比策略（方向 + 核心逻辑）：`
+    `• 关注区间：低 ~ 高（写明多重共振依据：如日盘收盘/结算 + Kronos 终点 + S1/R1）`
+    `• 防守止损：止损价（结构外侧留足 ATR 缓冲）；目标 T1 = X / T2 = Y。`
+    `2. 右侧条件策略（方向 + 过滤条件防扫损）：`
+    `• 关注区间：低 ~ 高（写明量仓与 BR/席位过滤条件），止损价，目标 T1 = X / T2 = Y。`
+    `• 失效红线：若放量增仓直破关键位，立即取消该策略。`
 
-严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 或额外文字。"""
+严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 代码块或额外文字。"""
 
 LLM_JSON_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -670,18 +676,14 @@ def _format_conclusion_text(
     s1: float,
     s2: float,
 ) -> str:
-    """组装极简结果型交易结论，不限字数不截断，零过程废话。"""
-    stance_label = STANCE_LABELS.get(stance, STANCE_LABELS["FLAT"])
+    """组装移动端极简策略卡片（只输出开头区间定位句 + 策略 1 和 2，兼容老版 APK 徽章识别）。"""
     outlook_clean = (trend_outlook or "").strip()
     plan_clean = (trading_plan or "").strip()
-    lines = [
-        f"【操作结论】{stance_label}",
-        f"【走势研判】{outlook_clean}",
-        "【交易思路】",
-        plan_clean,
-        f"【关键点位】阻力 {int(r1)} / {int(r2)} ｜ 支撑 {int(s1)} / {int(s2)}",
-    ]
-    return "\n".join(lines).strip()
+    if stance == "BOTH" and ("高抛低吸" not in outlook_clean and "多空均可" not in outlook_clean):
+        outlook_clean = f"【高抛低吸】{outlook_clean}" if outlook_clean else "【高抛低吸】区间边界操作："
+    if outlook_clean and plan_clean:
+        return f"{outlook_clean}\n\n{plan_clean}".strip()
+    return (outlook_clean or plan_clean or STANCE_LABELS.get(stance, STANCE_LABELS["FLAT"])).strip()
 
 
 def stance_to_direction(stance: str) -> str:
