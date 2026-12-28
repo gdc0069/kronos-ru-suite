@@ -1,0 +1,22 @@
+name: Telegram Push Notification
+
+on:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram Notification
+        uses: appleboy/telegram-action@master
+        with:
+          to: ${{ secrets.TELEGRAM_TO }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          message: |
+            🚀 收到新的 GitHub 提交！
+            仓库: gdc0069/kronos-ru-suite
+            分支: main
+            提交者: ${{ github.actor }}
+            提交信息: ${{ github.event.head_commit.message }}
+            查看详情: https://github.com/gdc0069/kronos-ru-suite/commit/${{ github.sha }}
