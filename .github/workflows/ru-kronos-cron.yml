@@ -128,3 +128,20 @@ jobs:
 
           echo "[Dispatch] 北京时间=$BJ_HM | 请求模式=$REQ_MODE -> 实际执行: --mode $MODE $FORCE_FLAG"
           backend/venv/bin/python backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG
+
+      - name: Install Intel Aggregator Dependencies
+        if: success()
+        run: pip install --quiet akshare pandas
+
+      - name: Run 4D Intel Aggregator & Push
+        if: success()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY || secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TARGET_CONTRACT: RU2705
+          POSITION_SIDE: SHORT
+          POSITION_COST: "20000"
+        run: python scripts/scripts/ru_intel_aggregator.py
