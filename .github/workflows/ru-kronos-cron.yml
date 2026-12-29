@@ -129,11 +129,7 @@ jobs:
           echo "[Dispatch] 北京时间=$BJ_HM | 请求模式=$REQ_MODE -> 实际执行: --mode $MODE $FORCE_FLAG"
           backend/venv/bin/python backend/ru_kronos_worker.py --mode "$MODE" $FORCE_FLAG
 
-      - name: Install Intel Aggregator Dependencies
-        if: success()
-        run: pip install --quiet akshare pandas
-
-      - name: Run 4D Intel Aggregator & Push
+      - name: Run 5D Intel Aggregator (Options + Path Forecast) & Push
         if: success()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -144,4 +140,16 @@ jobs:
           TARGET_CONTRACT: RU2705
           POSITION_SIDE: SHORT
           POSITION_COST: "20000"
-        run: python scripts/scripts/ru_intel_aggregator.py
+        run: python3 scripts/scripts/ru_intel_aggregator.py
+
+      - name: Check Key Levels Immediately After Synthesis
+        if: success()
+        env:
+          TQ_USER: ${{ secrets.TQ_USER }}
+          TQ_PASS: ${{ secrets.TQ_PASS }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PYTHONUNBUFFERED: "1"
+        run: backend/venv/bin/python backend/ru_key_level_watcher.py

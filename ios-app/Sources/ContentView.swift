@@ -20,7 +20,16 @@ struct ContentView: View {
 
                         if let s = store.selected {
                             visualChartCard(s)
+                            if let pf = s.pathForecast, pf.isReady {
+                                pathForecastCard(pf, fallbackRisk: s.riskNote)
+                            }
+                            if (s.optionsContext?.isReady == true) || (s.marketContext?.isReady == true) {
+                                optionsAndMarketCard(s)
+                            }
                             conclusionCard(s)
+                            if !store.alerts.isEmpty {
+                                alertsSection
+                            }
                             historySection
                         } else {
                             emptyPlaceholder
@@ -33,7 +42,7 @@ struct ContentView: View {
                     await store.refresh()
                 }
             }
-            .navigationTitle("Kronos RU 加权 1H")
+            .navigationTitle("Kronos RU 主力 · 期货×期权")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -75,7 +84,7 @@ struct ContentView: View {
         .padding(.top, 4)
     }
 
-    /// 【上方：图片主卡】合约、现价、明确四态徽章 + Kronos 16H 走势推演图
+    /// 【1. 图片主卡】合约、现价、四态徽章 + Kronos 16H 轨迹与期权墙图
     private func visualChartCard(_ s: RUSignal) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -114,7 +123,112 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
     }
 
-    /// 【下方：文字结论与交易思路卡】
+    /// 【2. 未来大概率路径推演卡】
+    private func pathForecastCard(_ pf: PathForecast, fallbackRisk: String) -> some View {
+        let pProb = pf.primaryProb ?? 70
+        let aProb = pf.altProb ?? (100 - pProb)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("未来大概率路径推演")
+                    .font(.subheadline.bold())
+                    .foregroundColor(.white)
+                Spacer()
+                Text("主路径 \(pProb)%")
+                    .font(.caption.bold())
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color(red: 0.388, green: 0.400, blue: 0.945))
+                    .cornerRadius(6)
+            }
+
+            Text(pf.headline ?? "")
+                .font(.subheadline.bold())
+                .foregroundColor(.yellow)
+
+            if let primary = pf.primaryPath, !primary.isEmpty {
+                Text("▶ 主路径：\(primary)")
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("⚠ 尾部风险（\(aProb)%）：\((pf.altPath?.isEmpty == false ? pf.altPath! : fallbackRisk))")
+                .font(.caption)
+                .foregroundColor(Color(red: 0.99, green: 0.90, blue: 0.54))
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(red: 0.15, green: 0.12, blue: 0.05))
+                .cornerRadius(8)
+        }
+        .padding(14)
+        .background(cardBg)
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+    }
+
+    /// 【3. 期权微结构 & 四维现货卡】
+    private func optionsAndMarketCard(_ s: RUSignal) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("期权微结构 & 四维现货")
+                .font(.subheadline.bold())
+                .foregroundColor(.white)
+
+            if let opt = s.optionsContext, opt.isReady {
+                HStack {
+                    metricCell("Call Wall(强压)", "\(fmtInt(opt.callWall))(\(opt.callWallOi ?? 0)手)", .purple)
+                    metricCell("Max Pain(痛点)", fmtInt(opt.maxPain), .yellow)
+                    metricCell("Put Wall(托底)", "\(fmtInt(opt.putWall))(\(opt.putWallOi ?? 0)手)", .mint)
+                }
+                HStack {
+                    metricCell("逼空红线", fmtInt(opt.gammaTrigger), .red)
+                    metricCell("活跃PCR / DTE", String(format: "%.2f / %d天", opt.pcrOi ?? 0, opt.dte ?? 0), .white)
+                    metricCell("平值 IV", String(format: "%.1f%%", opt.atmIv ?? 0), .cyan)
+                }
+                let optStrat = (s.pathForecast?.optionPlan?.isEmpty == false)
+                    ? s.pathForecast!.optionPlan!
+                    : (opt.suggestedStrategy?.brief ?? opt.gammaRegimeLabel ?? "")
+                if !optStrat.isEmpty {
+                    Text("期权策略：\(optStrat)")
+                        .font(.caption)
+                        .foregroundColor(Color(red: 0.91, green: 0.84, blue: 1.0))
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(red: 0.12, green: 0.08, blue: 0.19))
+                        .cornerRadius(8)
+                }
+            }
+
+            if let mkt = s.marketContext, mkt.isReady {
+                Text(formatMarketLine(mkt))
+                    .font(.caption)
+                    .foregroundColor(.gray)
+                    .lineSpacing(3)
+            }
+        }
+        .padding(14)
+        .background(cardBg)
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+    }
+
+    private func formatMarketLine(_ mkt: MarketContext) -> String {
+        var segs: [String] = []
+        if let v = mkt.ruBrSpread { segs.append("RU-BR \(Int(v.rounded()))") }
+        if let w = mkt.ruWarrantTons {
+            let chgStr = mkt.ruWarrantChg.map { String(format: "(%+.0f)", $0) } ?? ""
+            segs.append("仓单 \(Int(w.rounded()))吨\(chgStr)")
+        }
+        var line1 = "四维现货：" + segs.joined(separator: " ｜ ")
+        if let net = mkt.top20NetLong {
+            let chgStr = mkt.top20NetLongChg.map { String(format: "（日变 %+.0f）", $0) } ?? ""
+            line1 += "\n前20席位：净多 \(Int(net.rounded()))\(chgStr)"
+        }
+        return line1
+    }
+
+    /// 【4. 文字结论与交易思路卡】
     private func conclusionCard(_ s: RUSignal) -> some View {
         let stance = s.resolvedStance
         let showTradeRow = (stance != "FLAT") && ((s.entryLow ?? 0) > 0 || (s.entryHigh ?? 0) > 0)
@@ -122,7 +236,7 @@ struct ContentView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("交易结论与思路")
+                Text("交易结论与执行点位")
                     .font(.subheadline.bold())
                     .foregroundColor(.white)
                 Spacer()
@@ -177,10 +291,39 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
     }
 
+    /// 【5. 重要位置实时预警卡】
+    private var alertsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("重要位置实时检测预警")
+                .font(.subheadline.bold())
+                .foregroundColor(.white)
+
+            ForEach(store.alerts) { ev in
+                let borderCol: Color = ev.severity == "CRITICAL" ? .red : (ev.severity == "HIGH" ? .orange : .cyan)
+                Text(ev.messageText)
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .lineSpacing(3)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(borderCol.opacity(0.14))
+                    .cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(borderCol.opacity(0.45)))
+                    .onTapGesture {
+                        UIPasteboard.general.string = ev.messageText
+                    }
+            }
+        }
+        .padding(14)
+        .background(cardBg)
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+    }
+
     private func metricCell(_ title: String, _ value: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption2).foregroundColor(.gray)
-            Text(value).font(.system(size: 13.5, weight: .bold, design: .monospaced)).foregroundColor(color)
+            Text(value).font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -230,7 +373,7 @@ struct ContentView: View {
             Text("尚未拉取到 RU 信号")
                 .font(.headline)
                 .foregroundColor(.white)
-            Text("请点击右上角齿轮图标填入 Supabase URL 和 Anon Key，并确保 GCP 后端已至少运行一次。")
+            Text("请点击右上角齿轮图标填入 Supabase URL 和 Anon Key，并确保云端推演已至少运行一次。")
                 .font(.caption)
                 .foregroundColor(.gray)
                 .multilineTextAlignment(.center)

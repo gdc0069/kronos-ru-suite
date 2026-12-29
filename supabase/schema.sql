@@ -41,9 +41,44 @@ create table if not exists public.ru_signals (
     kronos_pred_low numeric(10, 2),               -- 预测区间最低价
     kronos_paths jsonb not null default '[]'::jsonb, -- 预测路径数组，供手机端绘图
 
-    summary_text text not null,                   -- 精简战报（<=220字）
-    risk_note text not null default ''
+    summary_text text not null,                   -- 精简战报（多维路径+期货+期权策略）
+    risk_note text not null default '',
+    options_context jsonb not null default '{}'::jsonb, -- 期权微结构（Call/Put Wall、Max Pain、PCR、IV、价差）
+    path_forecast jsonb not null default '{}'::jsonb,   -- 多维大概率路径推演（主路径% vs 尾部路径%）
+    market_context jsonb not null default '{}'::jsonb   -- 四维现货/价差/仓单/席位快照
 );
+
+-- 重要位置实时检测与文字推送事件表（支持冷却去重与移动端只读展示）
+create table if not exists public.ru_alert_events (
+    id bigint generated always as identity primary key,
+    created_at timestamptz not null default now(),
+    contract text not null,
+    event_key text not null,
+    event_type text not null,
+    severity text not null default 'INFO' check (severity in ('CRITICAL', 'HIGH', 'INFO')),
+    price numeric(10, 2) not null,
+    trigger_level numeric(10, 2),
+    path_status text not null default '',
+    message_text text not null,
+    meta jsonb not null default '{}'::jsonb
+);
+
+create index if not exists idx_ru_alert_events_created_at
+    on public.ru_alert_events (created_at desc);
+
+create index if not exists idx_ru_alert_events_dedupe
+    on public.ru_alert_events (contract, event_key, created_at desc);
+
+alter table public.ru_alert_events enable row level security;
+
+drop policy if exists "Allow anon read ru_alert_events" on public.ru_alert_events;
+create policy "Allow anon read ru_alert_events"
+    on public.ru_alert_events
+    for select
+    to anon, authenticated
+    using (true);
+
+grant select on public.ru_alert_events to anon, authenticated;
 
 -- 按时间倒序查询索引（加速移动端首屏加载）
 create index if not exists idx_ru_signals_created_at

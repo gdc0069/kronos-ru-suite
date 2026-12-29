@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 原生 Canvas 绘制 Kronos 未来 K 线推演轨迹（含预测区间带、现价、止损/止盈参考线）
+ * 原生 Canvas 绘制 Kronos 未来 K 线推演轨迹（叠加期权 Call Wall / Max Pain / Put Wall 与止损止盈参考线）
  */
 public class ForecastChartView extends View {
     private SignalModel signal;
@@ -22,6 +22,8 @@ public class ForecastChartView extends View {
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint slPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tpPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cwPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mpPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public ForecastChartView(Context context) {
@@ -49,6 +51,14 @@ public class ForecastChartView extends View {
         tpPaint.setStrokeWidth(1.2f * d);
         tpPaint.setPathEffect(new DashPathEffect(new float[]{8f * d, 6f * d}, 0));
 
+        cwPaint.setColor(Color.parseColor("#C084FC"));
+        cwPaint.setStrokeWidth(1.4f * d);
+        cwPaint.setPathEffect(new DashPathEffect(new float[]{4f * d, 4f * d}, 0));
+
+        mpPaint.setColor(Color.parseColor("#FACC15"));
+        mpPaint.setStrokeWidth(1.3f * d);
+        mpPaint.setPathEffect(new DashPathEffect(new float[]{4f * d, 4f * d}, 0));
+
         textPaint.setColor(Color.parseColor("#94A3B8"));
         textPaint.setTextSize(10.5f * d);
     }
@@ -56,6 +66,10 @@ public class ForecastChartView extends View {
     public void setSignal(SignalModel signal) {
         this.signal = signal;
         invalidate();
+    }
+
+    private boolean isNearSpot(double v, double spot) {
+        return v > 0 && spot > 0 && Math.abs(v - spot) <= spot * 0.08;
     }
 
     @Override
@@ -114,6 +128,16 @@ public class ForecastChartView extends View {
                 maxV = Math.max(maxV, signal.s1);
             }
         }
+        if (signal.optAvailable) {
+            if (isNearSpot(signal.optCallWall, signal.lastPrice)) {
+                minV = Math.min(minV, signal.optCallWall);
+                maxV = Math.max(maxV, signal.optCallWall);
+            }
+            if (isNearSpot(signal.optMaxPain, signal.lastPrice)) {
+                minV = Math.min(minV, signal.optMaxPain);
+                maxV = Math.max(maxV, signal.optMaxPain);
+            }
+        }
 
         double span = Math.max(maxV - minV, 60.0);
         minV -= span * 0.1;
@@ -146,6 +170,23 @@ public class ForecastChartView extends View {
         }
         bandPath.close();
         canvas.drawPath(bandPath, bandPaint);
+
+        // 期权关键墙参考虚线（CW 紫线 / MP 金线）
+        if (signal.optAvailable) {
+            if (signal.optCallWall > fMin && signal.optCallWall < maxV) {
+                float yCw = padT + (float) ((maxV - signal.optCallWall) / fSpan * plotH);
+                canvas.drawLine(padL, yCw, w - padR, yCw, cwPaint);
+                textPaint.setColor(Color.parseColor("#C084FC"));
+                canvas.drawText("CW " + Math.round(signal.optCallWall), padL + 4f * d, Math.max(padT + 10f * d, yCw - 3f * d), textPaint);
+            }
+            if (signal.optMaxPain > fMin && signal.optMaxPain < maxV) {
+                float yMp = padT + (float) ((maxV - signal.optMaxPain) / fSpan * plotH);
+                canvas.drawLine(padL, yMp, w - padR, yMp, mpPaint);
+                textPaint.setColor(Color.parseColor("#FACC15"));
+                canvas.drawText("MP " + Math.round(signal.optMaxPain), padL + 4f * d, Math.min(h - padB - 4f * d, yMp + 11f * d), textPaint);
+            }
+            textPaint.setColor(Color.parseColor("#94A3B8"));
+        }
 
         // 止损/止盈或阻力/支撑虚线参考
         if (isDirectional) {
@@ -189,7 +230,7 @@ public class ForecastChartView extends View {
         }
         canvas.drawPath(curve, linePaint);
 
-        // 节点与底部步数标签（自适应步长，兼容 8H / 16H 预测轨不重叠）
+        // 节点与底部步数标签
         int labelStride = Math.max(1, (n - 1) / 4);
         for (int i = 0; i < n; i++) {
             float x = padL + i * stepX;

@@ -9,6 +9,123 @@ struct ForecastPoint: Codable, Identifiable {
     let low: Double
 }
 
+struct OptionStrategyRef: Codable {
+    let name: String?
+    let shortLeg: String?
+    let longLeg: String?
+    let netCredit: Double?
+    let brief: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, brief
+        case shortLeg = "short_leg"
+        case longLeg = "long_leg"
+        case netCredit = "net_credit"
+    }
+}
+
+struct OptionsContext: Codable {
+    let available: Bool?
+    let source: String?
+    let dte: Int?
+    let pcrOi: Double?
+    let callWall: Double?
+    let callWallOi: Int?
+    let putWall: Double?
+    let putWallOi: Int?
+    let maxPain: Double?
+    let atmIv: Double?
+    let skewLabel: String?
+    let gammaTrigger: Double?
+    let gammaRegime: String?
+    let gammaRegimeLabel: String?
+    let suggestedStrategy: OptionStrategyRef?
+
+    enum CodingKeys: String, CodingKey {
+        case available, source, dte
+        case pcrOi = "pcr_oi"
+        case callWall = "call_wall"
+        case callWallOi = "call_wall_oi"
+        case putWall = "put_wall"
+        case putWallOi = "put_wall_oi"
+        case maxPain = "max_pain"
+        case atmIv = "atm_iv"
+        case skewLabel = "skew_label"
+        case gammaTrigger = "gamma_trigger"
+        case gammaRegime = "gamma_regime"
+        case gammaRegimeLabel = "gamma_regime_label"
+        case suggestedStrategy = "suggested_strategy"
+    }
+
+    var isReady: Bool { available == true && (callWall ?? 0) > 0 }
+}
+
+struct PathForecast: Codable {
+    let headline: String?
+    let primaryProb: Int?
+    let primaryPath: String?
+    let altProb: Int?
+    let altPath: String?
+    let optionPlan: String?
+    let regime: String?
+
+    enum CodingKeys: String, CodingKey {
+        case headline, regime
+        case primaryProb = "primary_prob"
+        case primaryPath = "primary_path"
+        case altProb = "alt_prob"
+        case altPath = "alt_path"
+        case optionPlan = "option_plan"
+    }
+
+    var isReady: Bool { !(headline ?? "").isEmpty }
+}
+
+struct MarketContext: Codable {
+    let available: Bool?
+    let ruBrSpread: Double?
+    let ruNrSpread: Double?
+    let ruWarrantTons: Double?
+    let ruWarrantChg: Double?
+    let top20NetLong: Double?
+    let top20NetLongChg: Double?
+    let top20Bias: String?
+
+    enum CodingKeys: String, CodingKey {
+        case available
+        case ruBrSpread = "ru_br_spread"
+        case ruNrSpread = "ru_nr_spread"
+        case ruWarrantTons = "ru_warrant_tons"
+        case ruWarrantChg = "ru_warrant_chg"
+        case top20NetLong = "top20_net_long"
+        case top20NetLongChg = "top20_net_long_chg"
+        case top20Bias = "top20_bias"
+    }
+
+    var isReady: Bool { available == true }
+}
+
+struct RUAlertEvent: Codable, Identifiable {
+    let id: Int64
+    let createdAt: String?
+    let contract: String
+    let eventType: String
+    let severity: String
+    let price: Double
+    let triggerLevel: Double?
+    let pathStatus: String
+    let messageText: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, contract, severity, price
+        case createdAt = "created_at"
+        case eventType = "event_type"
+        case triggerLevel = "trigger_level"
+        case pathStatus = "path_status"
+        case messageText = "message_text"
+    }
+}
+
 struct RUSignal: Codable, Identifiable {
     let id: Int64
     let createdAt: String?
@@ -50,6 +167,10 @@ struct RUSignal: Codable, Identifiable {
     let summaryText: String
     let riskNote: String
 
+    let optionsContext: OptionsContext?
+    let pathForecast: PathForecast?
+    let marketContext: MarketContext?
+
     enum CodingKeys: String, CodingKey {
         case id
         case createdAt = "created_at"
@@ -76,6 +197,9 @@ struct RUSignal: Codable, Identifiable {
         case kronosPaths = "kronos_paths"
         case summaryText = "summary_text"
         case riskNote = "risk_note"
+        case optionsContext = "options_context"
+        case pathForecast = "path_forecast"
+        case marketContext = "market_context"
     }
 
     var resolvedStance: String {

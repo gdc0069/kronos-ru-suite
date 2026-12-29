@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * RU 橡胶主力信号实体（零第三方依赖，直接映射 Supabase ru_signals 表）
+ * RU 橡胶主力信号实体（零第三方依赖，直接映射 Supabase ru_signals 与 ru_alert_events 表）
  */
 public class SignalModel {
     public long id;
@@ -16,7 +16,7 @@ public class SignalModel {
     public String timeframe;
     public String mode;
 
-    public String direction; // LONG / SHORT / WAIT
+    public String direction; // LONG / SHORT / BOTH / WAIT
     public int confidence;
     public double lastPrice;
 
@@ -48,6 +48,41 @@ public class SignalModel {
     public String summaryText;
     public String riskNote;
 
+    // 期权微结构（v2 新增，向后兼容旧记录）
+    public boolean optAvailable;
+    public int optDte;
+    public double optCallWall;
+    public int optCallWallOi;
+    public double optPutWall;
+    public int optPutWallOi;
+    public double optMaxPain;
+    public double optGammaTrigger;
+    public double optPcrOi;
+    public double optAtmIv;
+    public String optSkewLabel = "";
+    public String optGammaRegime = "";
+    public String optGammaRegimeLabel = "";
+    public String optStrategyName = "";
+    public String optStrategyBrief = "";
+
+    // 多维大概率路径推演（v2 新增）
+    public String pathHeadline = "";
+    public int primaryProb;
+    public String primaryPath = "";
+    public int altProb;
+    public String altPath = "";
+    public String optionPlan = "";
+
+    // 四维现货/价差/仓单/席位快照（v2 新增）
+    public boolean mktAvailable;
+    public double ruBrSpread;
+    public double ruNrSpread;
+    public double ruWarrantTons;
+    public double ruWarrantChg;
+    public double top20NetLong;
+    public double top20NetLongChg;
+    public String top20Bias = "";
+
     public List<ForecastPoint> paths = new ArrayList<>();
 
     public static class ForecastPoint {
@@ -55,6 +90,18 @@ public class SignalModel {
         public double close;
         public double high;
         public double low;
+    }
+
+    public static class AlertEvent {
+        public long id;
+        public String createdAt;
+        public String contract;
+        public String eventType;
+        public String severity; // CRITICAL / HIGH / INFO
+        public double price;
+        public double triggerLevel;
+        public String pathStatus;
+        public String messageText;
     }
 
     public static SignalModel fromJson(JSONObject o) {
@@ -98,6 +145,50 @@ public class SignalModel {
         m.summaryText = o.optString("summary_text", "");
         m.riskNote = o.optString("risk_note", "");
 
+        JSONObject opt = o.optJSONObject("options_context");
+        if (opt != null && opt.optBoolean("available", false)) {
+            m.optAvailable = true;
+            m.optDte = opt.optInt("dte", 0);
+            m.optCallWall = opt.optDouble("call_wall", 0);
+            m.optCallWallOi = opt.optInt("call_wall_oi", 0);
+            m.optPutWall = opt.optDouble("put_wall", 0);
+            m.optPutWallOi = opt.optInt("put_wall_oi", 0);
+            m.optMaxPain = opt.optDouble("max_pain", 0);
+            m.optGammaTrigger = opt.optDouble("gamma_trigger", 0);
+            m.optPcrOi = opt.optDouble("pcr_oi", 0);
+            m.optAtmIv = opt.optDouble("atm_iv", 0);
+            m.optSkewLabel = opt.optString("skew_label", "");
+            m.optGammaRegime = opt.optString("gamma_regime", "");
+            m.optGammaRegimeLabel = opt.optString("gamma_regime_label", "");
+            JSONObject strat = opt.optJSONObject("suggested_strategy");
+            if (strat != null) {
+                m.optStrategyName = strat.optString("name", "");
+                m.optStrategyBrief = strat.optString("brief", "");
+            }
+        }
+
+        JSONObject pf = o.optJSONObject("path_forecast");
+        if (pf != null) {
+            m.pathHeadline = pf.optString("headline", "");
+            m.primaryProb = pf.optInt("primary_prob", 0);
+            m.primaryPath = pf.optString("primary_path", "");
+            m.altProb = pf.optInt("alt_prob", 0);
+            m.altPath = pf.optString("alt_path", "");
+            m.optionPlan = pf.optString("option_plan", "");
+        }
+
+        JSONObject mkt = o.optJSONObject("market_context");
+        if (mkt != null && mkt.optBoolean("available", false)) {
+            m.mktAvailable = true;
+            m.ruBrSpread = mkt.optDouble("ru_br_spread", Double.NaN);
+            m.ruNrSpread = mkt.optDouble("ru_nr_spread", Double.NaN);
+            m.ruWarrantTons = mkt.optDouble("ru_warrant_tons", Double.NaN);
+            m.ruWarrantChg = mkt.optDouble("ru_warrant_chg", Double.NaN);
+            m.top20NetLong = mkt.optDouble("top20_net_long", Double.NaN);
+            m.top20NetLongChg = mkt.optDouble("top20_net_long_chg", Double.NaN);
+            m.top20Bias = mkt.optString("top20_bias", "");
+        }
+
         JSONArray arr = o.optJSONArray("kronos_paths");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
@@ -123,6 +214,31 @@ public class SignalModel {
             if (obj != null) {
                 list.add(fromJson(obj));
             }
+        }
+        return list;
+    }
+
+    public static List<AlertEvent> alertListFromJson(String jsonArrayStr) {
+        List<AlertEvent> list = new ArrayList<>();
+        if (jsonArrayStr == null || jsonArrayStr.trim().isEmpty()) return list;
+        try {
+            JSONArray arr = new JSONArray(jsonArrayStr);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                AlertEvent e = new AlertEvent();
+                e.id = o.optLong("id", 0);
+                e.createdAt = o.optString("created_at", "");
+                e.contract = o.optString("contract", "");
+                e.eventType = o.optString("event_type", "");
+                e.severity = o.optString("severity", "INFO");
+                e.price = o.optDouble("price", 0);
+                e.triggerLevel = o.optDouble("trigger_level", 0);
+                e.pathStatus = o.optString("path_status", "");
+                e.messageText = o.optString("message_text", "");
+                list.add(e);
+            }
+        } catch (Exception ignored) {
         }
         return list;
     }

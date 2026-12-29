@@ -1,0 +1,71 @@
+name: RU 重要位置定时检测与路径预警（轻量15秒）
+
+on:
+  # 交易时段轻量巡检兜底（北京时间日盘 09:15-15:00、夜盘 21:05-23:00，约每 20 分钟一次）
+  # 同样支持外部定时服务（cron-job.org / Cloudflare Workers）调用 workflow_dispatch 精准准点触发
+  schedule:
+    - cron: '15,35,55 1,2,5,6,13,14 * * 1-5'
+    - cron: '5,25,45 3,13 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '忽略交易时段检查强制执行一次'
+        required: false
+        default: true
+        type: boolean
+      always_brief:
+        description: '未触及阈值时也推送当前大方向路径进度简报'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ru-key-level-watch
+  cancel-in-progress: true
+
+jobs:
+  watch-key-levels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache lightweight watcher venv
+        id: cache-watch-venv
+        uses: actions/cache@v4
+        with:
+          path: backend/venv_watch
+          key: venv-watch-py311-tqsdk-v1
+
+      - name: Install lightweight dependencies (only on cache miss)
+        if: steps.cache-watch-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv backend/venv_watch
+          backend/venv_watch/bin/pip install --no-cache-dir tqsdk>=3.7.0
+
+      - name: Check RU Key Levels & Push Path Alerts
+        env:
+          TQ_USER: ${{ secrets.TQ_USER }}
+          TQ_PASS: ${{ secrets.TQ_PASS }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERT_COOLDOWN_MIN: "90"
+          ALERT_CRITICAL_COOLDOWN_MIN: "30"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          if [ "${{ inputs.always_brief }}" = "true" ]; then
+            FLAGS="$FLAGS --always-brief"
+          fi
+          backend/venv_watch/bin/python backend/ru_key_level_watcher.py $FLAGS

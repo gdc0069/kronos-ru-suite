@@ -3,6 +3,13 @@ import SwiftUI
 struct ForecastChartView: View {
     let signal: RUSignal
 
+    private func isNearSpot(_ v: Double?) -> Double? {
+        guard let val = v, val > 0, abs(val - signal.lastPrice) <= signal.lastPrice * 0.08 else {
+            return nil
+        }
+        return val
+    }
+
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
@@ -22,7 +29,10 @@ struct ForecastChartView: View {
             let refVals: [Double] = isDirectional
                 ? [signal.stopLoss, signal.tp1].compactMap { ($0 ?? 0) > 0 ? $0 : nil }
                 : [signal.r1, signal.s1].compactMap { ($0 ?? 0) > 0 ? $0 : nil }
-            let allVals: [Double] = highs + lows + refVals
+            let optRefs: [Double] = (signal.optionsContext?.isReady == true)
+                ? [isNearSpot(signal.optionsContext?.callWall), isNearSpot(signal.optionsContext?.maxPain)].compactMap { $0 }
+                : []
+            let allVals: [Double] = highs + lows + refVals + optRefs
             let rawMin = allVals.min() ?? signal.lastPrice - 100
             let rawMax = allVals.max() ?? signal.lastPrice + 100
             let span = max(rawMax - rawMin, 60)
@@ -68,6 +78,34 @@ struct ForecastChartView: View {
                         p.closeSubpath()
                     }
                     .fill(Color.cyan.opacity(0.18))
+                }
+
+                // 期权关键墙参考虚线（CW 紫线 / MP 金线）
+                if let opt = signal.optionsContext, opt.isReady {
+                    if let cw = opt.callWall, cw > minV, cw < maxV {
+                        let y = yPos(cw)
+                        Path { p in
+                            p.move(to: CGPoint(x: padL, y: y))
+                            p.addLine(to: CGPoint(x: w - padR, y: y))
+                        }
+                        .stroke(Color.purple.opacity(0.85), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                        Text("CW \(Int(cw.rounded()))")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.purple)
+                            .position(x: padL + 30, y: max(padT + 7, y - 7))
+                    }
+                    if let mp = opt.maxPain, mp > minV, mp < maxV {
+                        let y = yPos(mp)
+                        Path { p in
+                            p.move(to: CGPoint(x: padL, y: y))
+                            p.addLine(to: CGPoint(x: w - padR, y: y))
+                        }
+                        .stroke(Color.yellow.opacity(0.8), style: StrokeStyle(lineWidth: 1.1, dash: [3, 3]))
+                        Text("MP \(Int(mp.rounded()))")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.yellow)
+                            .position(x: padL + 30, y: min(h - padB - 7, y + 8))
+                    }
                 }
 
                 // 止损/止盈 或 阻力/支撑 参考虚线
@@ -160,6 +198,6 @@ struct ForecastChartView: View {
                 }
             }
         }
-        .frame(height: 220)
+        .frame(height: 225)
     }
 }

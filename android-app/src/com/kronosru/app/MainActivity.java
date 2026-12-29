@@ -30,14 +30,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Kronos RU 天然橡胶主力看板（红米 K70 Android 14/15 HyperOS 原生轻量版）
- * 中国期货色彩惯例：红涨（做多 #EF4444） / 绿跌（做空 #10B981） / 琥珀（观望 #F59E0B）
+ * Kronos RU 天然橡胶主力看板（红米 K70 Android 14/15 HyperOS 原生轻量版 v2.0）
+ * 集期货三周期 Kronos、期权微结构（Call/Put Wall、Max Pain、逼空红线）、大概率路径推演与重要位置预警于一体
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "kronos_ru_prefs";
     private static final String KEY_URL = "supabase_url";
     private static final String KEY_ANON = "supabase_anon";
     private static final String KEY_CACHE = "cached_signals_json";
+    private static final String KEY_ALERTS_CACHE = "cached_alerts_json";
 
     private static final int BG_DARK = Color.parseColor("#0B0F17");
     private static final int CARD_BG = Color.parseColor("#131A26");
@@ -49,27 +50,50 @@ public class MainActivity extends Activity {
     private static final int COLOR_BOTH = Color.parseColor("#6366F1");
     private static final int COLOR_WAIT = Color.parseColor("#F59E0B");
     private static final int COLOR_ACCENT = Color.parseColor("#38BDF8");
+    private static final int COLOR_PURPLE = Color.parseColor("#C084FC");
+    private static final int COLOR_GOLD = Color.parseColor("#FACC15");
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private List<SignalModel> signals = new ArrayList<>();
+    private List<SignalModel.AlertEvent> alerts = new ArrayList<>();
     private SignalModel activeSignal = null;
 
-    // UI 控件引用
+    // 顶部与图表控件
     private TextView statusText;
     private TextView contractText;
     private TextView metaTagText;
     private TextView priceText;
     private TextView directionBadge;
     private TextView kronosInfoText;
-
     private ForecastChartView chartView;
+
+    // 大概率路径卡片
+    private LinearLayout pathCard;
+    private TextView pathProbBadge;
+    private TextView pathHeadlineView;
+    private TextView primaryPathView;
+    private TextView altPathView;
+
+    // 期权微结构 & 四维现货卡片
+    private LinearLayout optMktCard;
+    private LinearLayout optRowsWrap;
+    private TextView optCwVal, optMpVal, optPwVal;
+    private TextView optGammaVal, optPcrVal, optIvVal;
+    private TextView optStrategyView;
+    private TextView mktLineView;
+
+    // 交易结论与点位卡片
     private TextView summaryTextView;
     private LinearLayout tradeMetricsRow;
     private TextView entryLabelView;
     private TextView entryVal, slVal, tpVal, rrVal, resVal, supVal;
     private TextView riskTextView;
+
+    // 重要位置预警卡片与历史列表
+    private LinearLayout alertsCard;
+    private LinearLayout alertsContainer;
     private LinearLayout historyContainer;
 
     @Override
@@ -104,7 +128,6 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_DARK);
 
-        // 适配红米 K70 状态栏 / 刘海屏安全区
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
             return insets;
@@ -121,9 +144,9 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView title = new TextView(this);
-        title.setText("Kronos RU 加权 1H");
+        title.setText("Kronos RU 主力 · 期货×期权");
         title.setTextColor(TEXT_MAIN);
-        title.setTextSize(18);
+        title.setTextSize(17.5f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(title);
 
@@ -148,23 +171,22 @@ public class MainActivity extends Activity {
 
         root.addView(topBar);
 
-        // 滚动主体：上面图片，下面文字，底部历史
         ScrollView scroll = new ScrollView(this);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(4), dp(14), dp(24));
+        content.setPadding(dp(14), dp(4), dp(14), dp(26));
 
-        // 1. 【上方：图片主卡】合约、现价、清晰定性大徽章 + Kronos 16H 走势预测图
+        // 1. 【上方：图片主卡】合约、现价、四态徽章 + Kronos 16H 轨迹与期权墙图
         LinearLayout visualCard = makeCard();
         LinearLayout heroTop = new LinearLayout(this);
         heroTop.setOrientation(LinearLayout.HORIZONTAL);
         heroTop.setGravity(Gravity.CENTER_VERTICAL);
 
         contractText = new TextView(this);
-        contractText.setText("KQ.i@SHFE.ru");
+        contractText.setText("SHFE.ru2705");
         contractText.setTextColor(TEXT_MAIN);
         contractText.setTextSize(15.5f);
         contractText.setTypeface(Typeface.DEFAULT_BOLD);
@@ -194,7 +216,7 @@ public class MainActivity extends Activity {
         directionBadge = new TextView(this);
         directionBadge.setText("空仓观望");
         directionBadge.setTextColor(Color.WHITE);
-        directionBadge.setTextSize(14.5f);
+        directionBadge.setTextSize(14f);
         directionBadge.setTypeface(Typeface.DEFAULT_BOLD);
         directionBadge.setPadding(dp(14), dp(7), dp(14), dp(7));
         directionBadge.setBackground(roundedBox(COLOR_WAIT, 0, 8));
@@ -209,18 +231,120 @@ public class MainActivity extends Activity {
         visualCard.addView(kronosInfoText);
 
         chartView = new ForecastChartView(this);
-        chartView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+        chartView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(225)));
         visualCard.addView(chartView);
         content.addView(visualCard);
 
-        // 2. 【下方：文字结论与交易思路卡】
+        // 2. 【未来大概率路径推演卡】主路径% vs 尾部逼空/破位红线
+        pathCard = makeCard();
+        pathCard.setVisibility(View.GONE);
+        LinearLayout pathHead = new LinearLayout(this);
+        pathHead.setOrientation(LinearLayout.HORIZONTAL);
+        pathHead.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView pathTitle = new TextView(this);
+        pathTitle.setText("未来大概率路径推演");
+        pathTitle.setTextColor(TEXT_MAIN);
+        pathTitle.setTextSize(14.5f);
+        pathTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        pathTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pathHead.addView(pathTitle);
+
+        pathProbBadge = new TextView(this);
+        pathProbBadge.setText("主路径 75%");
+        pathProbBadge.setTextColor(Color.WHITE);
+        pathProbBadge.setTextSize(11.5f);
+        pathProbBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        pathProbBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        pathProbBadge.setBackground(roundedBox(COLOR_BOTH, 0, 6));
+        pathHead.addView(pathProbBadge);
+        pathCard.addView(pathHead);
+
+        pathHeadlineView = new TextView(this);
+        pathHeadlineView.setTextColor(COLOR_GOLD);
+        pathHeadlineView.setTextSize(14f);
+        pathHeadlineView.setTypeface(Typeface.DEFAULT_BOLD);
+        pathHeadlineView.setPadding(0, dp(8), 0, dp(4));
+        pathCard.addView(pathHeadlineView);
+
+        primaryPathView = new TextView(this);
+        primaryPathView.setTextColor(TEXT_MAIN);
+        primaryPathView.setTextSize(13f);
+        primaryPathView.setLineSpacing(dp(4), 1f);
+        primaryPathView.setPadding(0, 0, 0, dp(8));
+        pathCard.addView(primaryPathView);
+
+        altPathView = new TextView(this);
+        altPathView.setTextColor(Color.parseColor("#FDE68A"));
+        altPathView.setTextSize(12f);
+        altPathView.setLineSpacing(dp(3), 1f);
+        altPathView.setPadding(dp(10), dp(7), dp(10), dp(7));
+        altPathView.setBackground(roundedBox(Color.parseColor("#271F0E"), Color.parseColor("#854D0E"), 8));
+        pathCard.addView(altPathView);
+        content.addView(pathCard);
+
+        // 3. 【期权微结构 & 四维现货卡】
+        optMktCard = makeCard();
+        optMktCard.setVisibility(View.GONE);
+        TextView optTitle = new TextView(this);
+        optTitle.setText("期权微结构 & 四维现货");
+        optTitle.setTextColor(TEXT_MAIN);
+        optTitle.setTextSize(14.5f);
+        optTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        optTitle.setPadding(0, 0, 0, dp(8));
+        optMktCard.addView(optTitle);
+
+        optRowsWrap = new LinearLayout(this);
+        optRowsWrap.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout optRow1 = makeMetricRow();
+        LinearLayout.LayoutParams or1Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        or1Lp.bottomMargin = dp(8);
+        optRow1.setLayoutParams(or1Lp);
+        optCwVal = addMetricCell(optRow1, "Call Wall (强压)", "--");
+        optMpVal = addMetricCell(optRow1, "Max Pain (痛点)", "--");
+        optPwVal = addMetricCell(optRow1, "Put Wall (托底)", "--");
+        optRowsWrap.addView(optRow1);
+
+        LinearLayout optRow2 = makeMetricRow();
+        LinearLayout.LayoutParams or2Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        or2Lp.bottomMargin = dp(8);
+        optRow2.setLayoutParams(or2Lp);
+        optGammaVal = addMetricCell(optRow2, "逼空红线", "--");
+        optPcrVal = addMetricCell(optRow2, "活跃PCR / DTE", "--");
+        optIvVal = addMetricCell(optRow2, "平值 IV", "--");
+        optRowsWrap.addView(optRow2);
+
+        optStrategyView = new TextView(this);
+        optStrategyView.setTextColor(Color.parseColor("#E9D5FF"));
+        optStrategyView.setTextSize(12.5f);
+        optStrategyView.setLineSpacing(dp(3), 1f);
+        optStrategyView.setPadding(dp(10), dp(7), dp(10), dp(7));
+        optStrategyView.setBackground(roundedBox(Color.parseColor("#1E1530"), Color.parseColor("#6B21A8"), 8));
+        LinearLayout.LayoutParams osLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        osLp.bottomMargin = dp(8);
+        optStrategyView.setLayoutParams(osLp);
+        optRowsWrap.addView(optStrategyView);
+        optMktCard.addView(optRowsWrap);
+
+        mktLineView = new TextView(this);
+        mktLineView.setTextColor(TEXT_SUB);
+        mktLineView.setTextSize(12f);
+        mktLineView.setLineSpacing(dp(3), 1f);
+        optMktCard.addView(mktLineView);
+        content.addView(optMktCard);
+
+        // 4. 【下方：文字结论与交易思路卡】
         LinearLayout briefCard = makeCard();
         LinearLayout briefHead = new LinearLayout(this);
         briefHead.setOrientation(LinearLayout.HORIZONTAL);
         briefHead.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView briefTitle = new TextView(this);
-        briefTitle.setText("交易结论与思路");
+        briefTitle.setText("交易结论与执行点位");
         briefTitle.setTextColor(TEXT_MAIN);
         briefTitle.setTextSize(14.5f);
         briefTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -235,7 +359,7 @@ public class MainActivity extends Activity {
         summaryTextView = new TextView(this);
         summaryTextView.setText("请在右上角“设置”中填入 Supabase URL 与 Anon Key 后刷新。");
         summaryTextView.setTextColor(TEXT_MAIN);
-        summaryTextView.setTextSize(14);
+        summaryTextView.setTextSize(13.5f);
         summaryTextView.setLineSpacing(dp(5), 1f);
         summaryTextView.setPadding(0, dp(10), 0, dp(12));
         briefCard.addView(summaryTextView);
@@ -247,7 +371,6 @@ public class MainActivity extends Activity {
         divider.setLayoutParams(divLp);
         briefCard.addView(divider);
 
-        // 精简交易点位速览（仅展示有效结果点位）
         tradeMetricsRow = makeMetricRow();
         LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -277,7 +400,23 @@ public class MainActivity extends Activity {
         briefCard.addView(riskTextView);
         content.addView(briefCard);
 
-        // 3. 历史记录列表
+        // 5. 【重要位置定时检测预警卡】
+        alertsCard = makeCard();
+        alertsCard.setVisibility(View.GONE);
+        TextView alertTitle = new TextView(this);
+        alertTitle.setText("重要位置实时检测预警");
+        alertTitle.setTextColor(TEXT_MAIN);
+        alertTitle.setTextSize(14f);
+        alertTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        alertTitle.setPadding(0, 0, 0, dp(8));
+        alertsCard.addView(alertTitle);
+
+        alertsContainer = new LinearLayout(this);
+        alertsContainer.setOrientation(LinearLayout.VERTICAL);
+        alertsCard.addView(alertsContainer);
+        content.addView(alertsCard);
+
+        // 6. 历史记录列表
         TextView histTitle = new TextView(this);
         histTitle.setText("历史推演记录（点击切换详情）");
         histTitle.setTextColor(TEXT_SUB);
@@ -333,7 +472,7 @@ public class MainActivity extends Activity {
         TextView val = new TextView(this);
         val.setText(value);
         val.setTextColor(TEXT_MAIN);
-        val.setTextSize(13.5f);
+        val.setTextSize(13f);
         val.setTypeface(Typeface.DEFAULT_BOLD);
         val.setPadding(0, dp(3), 0, 0);
         cell.addView(val);
@@ -368,11 +507,14 @@ public class MainActivity extends Activity {
     private void loadCacheThenRefresh() {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         String cached = sp.getString(KEY_CACHE, "");
+        String cachedAlerts = sp.getString(KEY_ALERTS_CACHE, "[]");
         if (!cached.isEmpty()) {
             try {
                 signals = SignalModel.listFromJson(cached);
+                alerts = SignalModel.alertListFromJson(cachedAlerts);
                 if (!signals.isEmpty()) {
                     renderSignal(signals.get(0));
+                    renderAlertsList();
                     renderHistoryList();
                     statusText.setText("已加载离线缓存，正在同步...");
                 }
@@ -400,16 +542,23 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             try {
                 String json = SupabaseClient.fetchRecentSignals(url, anon, 5);
+                String alertJson = SupabaseClient.fetchRecentAlerts(url, anon, 3);
                 List<SignalModel> fetched = SignalModel.listFromJson(json);
-                sp.edit().putString(KEY_CACHE, json).apply();
+                List<SignalModel.AlertEvent> fetchedAlerts = SignalModel.alertListFromJson(alertJson);
+                sp.edit()
+                        .putString(KEY_CACHE, json)
+                        .putString(KEY_ALERTS_CACHE, alertJson)
+                        .apply();
                 mainHandler.post(() -> {
                     signals = fetched;
+                    alerts = fetchedAlerts;
                     if (signals.isEmpty()) {
                         statusText.setText("连接成功，但 ru_signals 表暂无数据");
                     } else {
                         renderSignal(signals.get(0));
+                        renderAlertsList();
                         renderHistoryList();
-                        statusText.setText("同步成功 · 共 " + signals.size() + " 条记录");
+                        statusText.setText("同步成功 · 信号 " + signals.size() + " 条 · 预警 " + alerts.size() + " 条");
                     }
                 });
             } catch (Exception e) {
@@ -438,6 +587,63 @@ public class MainActivity extends Activity {
                 s.kronosConsensus, fmtInt(s.kronosPredClose), fmtInt(s.kronosPredLow), fmtInt(s.kronosPredHigh)
         ));
 
+        // 渲染大概率路径卡
+        boolean hasPath = s.pathHeadline != null && !s.pathHeadline.isEmpty();
+        pathCard.setVisibility(hasPath ? View.VISIBLE : View.GONE);
+        if (hasPath) {
+            int pProb = s.primaryProb > 0 ? s.primaryProb : 70;
+            int aProb = s.altProb > 0 ? s.altProb : (100 - pProb);
+            pathProbBadge.setText("主路径 " + pProb + "%");
+            pathHeadlineView.setText(s.pathHeadline);
+            primaryPathView.setText(s.primaryPath.isEmpty() ? s.pathHeadline : ("▶ 主路径：" + s.primaryPath));
+            altPathView.setText("⚠ 尾部风险（" + aProb + "%）：" + (s.altPath.isEmpty() ? s.riskNote : s.altPath));
+        }
+
+        // 渲染期权微结构 & 四维现货卡
+        optMktCard.setVisibility((s.optAvailable || s.mktAvailable) ? View.VISIBLE : View.GONE);
+        optRowsWrap.setVisibility(s.optAvailable ? View.VISIBLE : View.GONE);
+        if (s.optAvailable) {
+            optCwVal.setText(fmtInt(s.optCallWall) + " (" + s.optCallWallOi + "手)");
+            optCwVal.setTextColor(COLOR_PURPLE);
+            optMpVal.setText(fmtInt(s.optMaxPain));
+            optMpVal.setTextColor(COLOR_GOLD);
+            optPwVal.setText(fmtInt(s.optPutWall) + " (" + s.optPutWallOi + "手)");
+            optPwVal.setTextColor(Color.parseColor("#2DD4BF"));
+
+            optGammaVal.setText(fmtInt(s.optGammaTrigger));
+            optGammaVal.setTextColor(COLOR_LONG);
+            optPcrVal.setText(String.format(Locale.CHINA, "%.2f / %d天", s.optPcrOi, s.optDte));
+            optIvVal.setText(String.format(Locale.CHINA, "%.1f%%", s.optAtmIv));
+
+            String stratText = !s.optionPlan.isEmpty() ? s.optionPlan
+                    : (!s.optStrategyBrief.isEmpty() ? s.optStrategyBrief : s.optGammaRegimeLabel);
+            optStrategyView.setText("期权策略：" + stratText);
+            optStrategyView.setVisibility(stratText.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        if (s.mktAvailable) {
+            StringBuilder mb = new StringBuilder("四维现货：");
+            if (!Double.isNaN(s.ruBrSpread)) {
+                mb.append("RU-BR ").append(Math.round(s.ruBrSpread));
+            }
+            if (!Double.isNaN(s.ruWarrantTons)) {
+                mb.append(" ｜ 仓单 ").append(Math.round(s.ruWarrantTons)).append("吨");
+                if (!Double.isNaN(s.ruWarrantChg)) {
+                    mb.append("(").append(s.ruWarrantChg >= 0 ? "+" : "").append(Math.round(s.ruWarrantChg)).append(")");
+                }
+            }
+            if (!Double.isNaN(s.top20NetLong)) {
+                mb.append("\n前20席位：净多 ").append(Math.round(s.top20NetLong));
+                if (!Double.isNaN(s.top20NetLongChg)) {
+                    mb.append("（日变 ").append(s.top20NetLongChg >= 0 ? "+" : "").append(Math.round(s.top20NetLongChg)).append("）");
+                }
+            }
+            mktLineView.setText(mb.toString());
+            mktLineView.setVisibility(View.VISIBLE);
+        } else {
+            mktLineView.setVisibility(View.GONE);
+        }
+
         boolean showTradeRow = !"FLAT".equals(stance) && (s.entryLow > 0 || s.entryHigh > 0);
         tradeMetricsRow.setVisibility(showTradeRow ? View.VISIBLE : View.GONE);
         if (showTradeRow) {
@@ -458,6 +664,39 @@ public class MainActivity extends Activity {
         chartView.setSignal(s);
         summaryTextView.setText(s.summaryText);
         riskTextView.setText("纪律：" + s.riskNote);
+    }
+
+    private void renderAlertsList() {
+        alertsContainer.removeAllViews();
+        if (alerts == null || alerts.isEmpty()) {
+            alertsCard.setVisibility(View.GONE);
+            return;
+        }
+        alertsCard.setVisibility(View.VISIBLE);
+        for (SignalModel.AlertEvent ev : alerts) {
+            int bg = Color.parseColor("#182234");
+            int bd = Color.parseColor("#334155");
+            if ("CRITICAL".equals(ev.severity)) {
+                bg = Color.parseColor("#2A1215");
+                bd = Color.parseColor("#991B1B");
+            } else if ("HIGH".equals(ev.severity)) {
+                bg = Color.parseColor("#271F0E");
+                bd = Color.parseColor("#854D0E");
+            }
+            TextView tv = new TextView(this);
+            tv.setText(ev.messageText);
+            tv.setTextColor(TEXT_MAIN);
+            tv.setTextSize(12f);
+            tv.setLineSpacing(dp(3), 1f);
+            tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+            tv.setBackground(roundedBox(bg, bd, 8));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(6);
+            tv.setLayoutParams(lp);
+            tv.setOnClickListener(v -> copyText("RU重要位置预警", ev.messageText));
+            alertsContainer.addView(tv);
+        }
     }
 
     private void renderHistoryList() {
@@ -505,10 +744,14 @@ public class MainActivity extends Activity {
 
     private void copySummary() {
         if (activeSignal == null || activeSignal.summaryText == null) return;
+        copyText("RU战报", activeSignal.summaryText);
+    }
+
+    private void copyText(String label, String text) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("RU战报", activeSignal.summaryText));
-            Toast.makeText(this, "已复制战报到剪贴板", Toast.LENGTH_SHORT).show();
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
         }
     }
 

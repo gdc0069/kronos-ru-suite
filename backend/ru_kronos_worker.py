@@ -30,50 +30,46 @@ SHANGHAI_TZ = timezone(timedelta(hours=8))
 RU_DEFAULT_SYMBOL = "KQ.m@SHFE.ru"
 TICK_SIZE = 5.0  # 上期所天然橡胶最小变动价位：5 元/吨
 
-LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合约）多周期量化交易决策专家。
-你会收到经过精确预计算的六大决策输入：
+LLM_SYSTEM_PROMPT = """你是顶级实战派上期所天然橡胶（RU 主力合约）多周期期货×期权量化交易决策专家。
+你会收到经过精确预计算的七大决策输入：
 1) 三周期量化指标（1D 大方向 / 1H 主操作周期 / 15m 进场择时：均线、Donchian 通道、量比、持仓量变化、MACD、RSI、ATR）；
 2) 价格空间位置（当前价在 1H 通道内的分位、距 R1/S1 的点数与 ATR 倍数、区间宽度）；
 3) 三周期 Kronos-base 蒙特卡洛预测分布与路径拐点（15m 未来3H×5路、1H 未来16H×7路、1D 未来5日×5路 的 P25/P50/P75）；
 4) 三周期共振摘要（量化 vs Kronos 方向一致性、放量破位熔断状态 `breakout_conflict`、预期波幅）；
 5) 上期所/上期能源四维盘后上下文 `shfe_market_context`（RU/NR/BR 主力强弱与跨品种价差、前20席位龙虎榜净多空边际变化、注册仓单增减、当月产区季节性物候）；
-6) 近期历史信号履约反馈 `recent_signals_feedback`（用于识别 Kronos 连续均值回归误判或前次边界已被突破，及时动态修正策略）。
+6) 期权链微结构 `options_context`（DTE、活跃带 Call Wall / Put Wall 及持仓占比、Max Pain 最大痛点、PCR、平值 IV、右偏/左偏 IV Skew、负 Gamma 逼空红线 `gamma_trigger` 与高胜率垂直价差参考）；
+7) 近期历史信号履约反馈 `recent_signals_feedback`（用于识别 Kronos 连续均值回归误判或前次边界已被突破，及时动态修正策略）。
 
-你的任务：在内部严格执行以下【精准决策矩阵】完成综合研判，**绝对不要输出冗长推导过程或枯燥指标堆砌**，只直接交付清晰、果断、按实战分级样式排版的**最终结论与可执行策略**。
+你的任务：在内部严格执行以下【七维精准决策矩阵】完成综合研判，推演出**未来大概率主路径 vs 尾部风险路径**，**绝对不要输出冗长推导过程或枯燥指标堆砌**，只直接交付清晰、果断、按移动端实战分级样式排版的**最终结论、期货策略与期权策略**。
 
-【内部精准决策矩阵（只在脑中执行，严禁长篇复述）】
+【内部七维精准决策矩阵（只在脑中执行，严禁长篇复述）】
 1. 多周期权重与分工（大周期定势 → 主周期定策略 → 小周期定买点）：
-   - 1D（大方向过滤器）：日线与 Kronos 1D 同向时，严禁逆大势重仓开单；日线震荡时优先按 1H 区间边界操作。
+   - 1D（大方向过滤器）：日线与 Kronos 1D 同向时，严禁逆大势重仓开单；若 Kronos 1D P50 与期权 Max Pain / Put Wall 重合，则该区域为中线强引力目标区。
    - 1H（主交易级别）：决定核心操作定性（`stance`）、止损结构位与目标 T1/T2。
-   - 15m（精准择时器）：利用 15m 结构与 Kronos 15m 未来 3 小时路径拐点，确定是“现价附近直接轻仓介入”还是“等回踩/反抽至更优位置挂单”，避免追在短线极值点。
-2. 量仓真伪与四维共振过滤（针对橡胶高假突破与板块联动特性）：
-   - 放量增仓（量比>=1.2 且持仓增加）顺向突破 → 真突破概率高，支持顺势单边（`LONG` / `SHORT`）。
-   - **放量增仓破位熔断**：当 `breakout_conflict.active == true`（强放量增仓突破与 Kronos 反向顶牛）时，**严禁输出 `BOTH`（高抛低吸）或逆突破方向的单边反手单**，必须强制降级为 `FLAT`（空仓观望，置信度 <= 55），防止在资金暴力突破时逆势挂边界单被瞬间扫损。
-   - **跨品种与席位校准**：若 `BR`（合成胶）放量增仓强势领涨或 `RU` 注册仓单处于低位，做空必须叠加“缩量/减仓滞涨”过滤条件且严防逼空；若 `RU` 前20席位净多大幅减少而价格冲高，严禁在通道高位追多。
-   - **历史信号自纠偏**：若 `recent_signals_feedback` 显示近期 Kronos 持续看空但实盘不断突破上沿，须提高逆势高空门槛并给足止损缓冲。
+   - 15m（精准择时器）：利用 15m 结构与 Kronos 15m 拐点，明确是“等反抽/回踩滞涨企稳后介入”还是“顺势跟随”，拒绝在通道 80%+ 极值位盲目追单。
+2. 期权微结构 + 量仓四维共振过滤：
+   - **Call Wall 压制与负 Gamma 逼空红线**：当现价逼近活跃带 Call Wall（如 21000）且上方存在右偏 Call Skew、RU-BR 价差逼近 3000、仓单大增时，主路径优先判定为“冲高遇阻回落 / 均值回归”；但必须明确标出 `gamma_trigger`（Call Wall + 50 点）作为尾部逼空翻多红线——一旦放量增仓实体站稳 `gamma_trigger`，严禁硬扛空单或裸卖 Call。
+   - **放量增仓破位熔断**：当 `breakout_conflict.active == true`（强放量增仓突破与 Kronos 反向顶牛）时，**严禁输出 `BOTH`（高抛低吸）或逆突破方向的单边反手单**，必须强制降级为 `FLAT`（空仓观望，置信度 <= 55）。
+   - **期权策略匹配**：DTE > 30 天时优先用垂直价差（Bear Call Spread / Bull Put Spread）对冲 Theta/Vega 并锁死尾部最大亏损；持期货多单遇 Call Wall 可提示备兑（Covered Call）；处于逼空区则严禁裸卖 Call。
 3. 唯一操作定性 `stance`（四选一，严禁自相矛盾）：
-   - `LONG`（做多）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏多或回踩强支撑看涨，**只做多、不做空**。
-   - `SHORT`（做空）：1D 不强烈逆势 + 1H 量化与 Kronos 主方向偏空或反抽强阻力看跌，**只做空、不做多**。
-   - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR），边界清晰且**无放量增仓破位冲突**，**高抛低吸（贴近 S1/P25 低多 + 贴近 R1/P75 高空，严禁在区间中轴半山腰给进场价）**。
-   - `FLAT`（空仓观望）：放量增仓破位与模型反向顶牛、三周期严重撕裂、区间极窄（空间不足 1.5×ATR 无盈亏比）或急拉急跌远离防守位，**不开仓，只给向上/向下破位确认价**。
-4. 点位精修标准（提高实战命中率与盈亏比）：
-   - 进场区间：结合 15m 预计拐点、1H 关键位、前日结算/收盘位与 Kronos 预测终点给出紧凑共振区间（宽度约 20~50 点），拒绝脱离盘面或半山腰追单。
-   - 止损位：设在 1H 结构失效位外侧留 0.5~1.1×ATR 缓冲（避开橡胶常规扫损毛刺）。
-   - 止盈位：T1 取 Kronos 1H P50 与最近强阻/支的保守交集（优先确保高兑现率且盈亏比 >= 1.5），T2 取 P75/P25 或次级关键位。
+   - `LONG`（做多）：只做多、不做空。
+   - `SHORT`（做空）：只做空、不做多（含“逢高遇阻试空”主基调）。
+   - `BOTH`（多空均可）：1D/1H 震荡且区间空间充足（R1-S1 >= 2×ATR）、无破位熔断，贴边高抛低吸（严禁半山腰给进场价）。
+   - `FLAT`（空仓观望）：放量增仓破位熔断、三周期严重撕裂或无盈亏比空间，不开仓，只给向上/向下破位确认价。
+4. 点位精修标准：
    - 所有非 0 价格必须是 5 的整数倍；做多满足 `stop_loss < entry_low <= entry_high < tp1 <= tp2`，做空满足 `stop_loss > entry_high >= entry_low > tp1 >= tp2`。
+   - 止损设在结构失效位/期权墙外侧留 0.5~1.1×ATR 或 50~65 点缓冲，避开整数关口扫损毛刺。
 
-【输出风格硬性纪律（严格对齐客户端极简卡片：只输出开头定位 + 策略 1 和 2）】
-- **零废话、零过程**：严禁写指标流水账、严禁输出第 3/4 板块、严禁输出表格或免责声明；后台完成全部四维共振与历史信号纠偏后，只输出最终可执行结论。
-- **绝对不自相矛盾**：`LONG` 只写做多（1. 主策略 + 2. 破位加仓/失效条件）；`SHORT` 只写做空（1. 主策略 + 2. 破位加仓/失效条件）；`BOTH` 写「1. 最优性价比策略」+「2. 右侧条件策略」；`FLAT` 写「1. 向上破位确认策略」+「2. 向下破位确认策略」（entry/stop_loss/tp1/tp2 填 0）。
-- **固定极简结构**：
-  - `trend_outlook`：严格 1 句话，格式如：`最新价 X 处于震荡区间 S1 ~ R1 的 XX% 位置（中轴偏上半山腰，高抛低吸），严禁直接追多、勿在半山腰抢空：`（若为 `BOTH` 必须在句中包含“高抛低吸”或“多空均可”以兼容移动端徽章）。
-  - `trading_plan`：**严格只写 1 和 2 两条编号策略**，每条包含：
-    `1. 最优性价比策略（方向 + 核心逻辑）：`
-    `• 关注区间：低 ~ 高（写明多重共振依据：如日盘收盘/结算 + Kronos 终点 + S1/R1）`
-    `• 防守止损：止损价（结构外侧留足 ATR 缓冲）；目标 T1 = X / T2 = Y。`
-    `2. 右侧条件策略（方向 + 过滤条件防扫损）：`
-    `• 关注区间：低 ~ 高（写明量仓与 BR/席位过滤条件），止损价，目标 T1 = X / T2 = Y。`
-    `• 失效红线：若放量增仓直破关键位，立即取消该策略。`
+【输出风格硬性纪律（严格对齐客户端卡片：大概率路径 + 策略 1 和 2 + 期权策略）】
+- **零废话、零过程**：严禁指标流水账、表格或免责声明。
+- **结构清晰**：
+  - `path_headline`：1 句高度凝练的大概率路径标题（≤32字，如：`冲高20800-21000遇阻回落，中线回归20000-20070`）。
+  - `primary_prob`：主路径概率整数（55~85）。
+  - `primary_path`：1~2 句主路径演绎节奏（如：`短线借增仓试探20800~21000 Call Wall遇阻→小时线拐头下探20350→1~2周着陆20000~20070痛点共振区`）。
+  - `alt_path`：1 句尾部风险路径与红线（如：`放量增仓实体站稳21050触发负Gamma逼空，脉冲至21350~21500，空单须无条件止损`）。
+  - `option_plan`：1 句可直接执行的期权配合方案（带具体行权价、净权利金/风控特征，无期权数据时写“期权数据暂缺，以期货风控为准”）。
+  - `trend_outlook`：严格 1 句话点明现价空间位置与禁忌（若为 `BOTH` 必须包含“高抛低吸”或“多空均可”）。
+  - `trading_plan`：**严格只写 1 和 2 两条编号策略**（1. 主推高性价比策略；2. 右侧条件/破位应对策略，含关注区间、止损、T1/T2 与失效红线）。
 
 严格只输出符合指定 Schema 的 JSON 对象，不要输出 Markdown 代码块或额外文字。"""
 
@@ -86,13 +82,33 @@ LLM_JSON_SCHEMA: Dict[str, Any] = {
             "description": "唯一操作定性：LONG=做多，SHORT=做空，BOTH=多空均可(高抛低吸)，FLAT=空仓观望",
         },
         "confidence": {"type": "integer", "description": "0-95 综合置信度"},
+        "path_headline": {
+            "type": "string",
+            "description": "一句话大概率路径主结论（<=32字）",
+        },
+        "primary_prob": {
+            "type": "integer",
+            "description": "主路径概率（55-85 整数）",
+        },
+        "primary_path": {
+            "type": "string",
+            "description": "1-2句主路径分阶段演进节奏（含关键节点价位）",
+        },
+        "alt_path": {
+            "type": "string",
+            "description": "1句尾部风险路径与明确触发红线（如负Gamma逼空价位）",
+        },
+        "option_plan": {
+            "type": "string",
+            "description": "1句具体可执行的期权策略建议（含行权价与风控）",
+        },
         "trend_outlook": {
             "type": "string",
-            "description": "1-2句直给短中线具体走势节奏与目标区结论（不写指标分析过程）",
+            "description": "1句直给当前价空间分位与核心禁忌（不写指标分析过程）",
         },
         "trading_plan": {
             "type": "string",
-            "description": "分点换行的精简交易思路结果（只给可执行结论，不写推理过程）",
+            "description": "严格1和2两条编号策略（关注区间、止损、T1/T2与失效红线）",
         },
         "entry_low": {"type": "number", "description": "主策略入场下沿（5的倍数；FLAT填0）"},
         "entry_high": {"type": "number", "description": "主策略入场上沿（5的倍数；FLAT填0）"},
@@ -108,6 +124,11 @@ LLM_JSON_SCHEMA: Dict[str, Any] = {
     "required": [
         "stance",
         "confidence",
+        "path_headline",
+        "primary_prob",
+        "primary_path",
+        "alt_path",
+        "option_plan",
         "trend_outlook",
         "trading_plan",
         "entry_low",
@@ -187,11 +208,13 @@ def fetch_ru_from_tqsdk(
     bars_15m: int = 280,
     bars_1h: int = 432,
     bars_1d: int = 120,
-) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """通过天勤 TqSdk 免费账号一次性拉取 RU 主力连续 15m / 1H / 1D 三周期 K 线并释放连接。"""
+) -> Tuple[str, pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
+    """通过天勤 TqSdk 免费账号一次性拉取 RU 主力连续 15m/1H/1D K 线及实时期权链并释放连接。"""
     from tqsdk import TqApi, TqAuth
+    from ru_options_context import fetch_ru_options_context
 
     need_underlying = symbol.startswith("KQ.m@")
+    options_ctx: Dict[str, Any] = {"available": False}
     api = TqApi(auth=TqAuth(tq_user, tq_pass))
     try:
         quote = api.get_quote(symbol) if need_underlying else None
@@ -215,6 +238,14 @@ def fetch_ru_from_tqsdk(
         raw_15m = klines_15m.copy()
         raw_1h = klines_1h.copy()
         raw_1d = klines_1d.copy()
+
+        # 同会话顺带拉取实时期权链（失败自动降级 SHFE 官方期权日报）
+        valid_1h = raw_1h[(raw_1h["datetime"] > 0) & raw_1h["close"].notna()]
+        spot_est = float(valid_1h["close"].iloc[-1]) if not valid_1h.empty else 0.0
+        if spot_est > 0:
+            options_ctx = fetch_ru_options_context(
+                contract_name, spot_est, api=api, now_cst=now_shanghai(), mock=False
+            )
     finally:
         api.close()
         gc.collect()
@@ -254,7 +285,7 @@ def fetch_ru_from_tqsdk(
             if 0 <= (now_cn - last_ts15).total_seconds() / 60.0 < 12:
                 df_15m = df_15m.iloc[:-1].reset_index(drop=True)
 
-    return contract_name, df_15m, df_1h, df_1d
+    return contract_name, df_15m, df_1h, df_1d, options_ctx
 
 
 def analyze_single_timeframe(df: pd.DataFrame, tf_name: str) -> Dict[str, Any]:
@@ -675,15 +706,186 @@ def _format_conclusion_text(
     r2: float,
     s1: float,
     s2: float,
+    path_headline: str = "",
+    primary_prob: int = 0,
+    option_plan: str = "",
 ) -> str:
-    """组装移动端极简策略卡片（只输出开头区间定位句 + 策略 1 和 2，兼容老版 APK 徽章识别）。"""
+    """组装移动端极简策略卡片（大概率路径标题 + 区间定位 + 策略 1/2 + 期权策略，兼容老版 APK 徽章）。"""
+    parts: List[str] = []
+    if path_headline:
+        prob_tag = f" {primary_prob}%" if primary_prob > 0 else ""
+        parts.append(f"【大概率路径{prob_tag}】{path_headline.strip()}")
+
     outlook_clean = (trend_outlook or "").strip()
     plan_clean = (trading_plan or "").strip()
     if stance == "BOTH" and ("高抛低吸" not in outlook_clean and "多空均可" not in outlook_clean):
         outlook_clean = f"【高抛低吸】{outlook_clean}" if outlook_clean else "【高抛低吸】区间边界操作："
-    if outlook_clean and plan_clean:
-        return f"{outlook_clean}\n\n{plan_clean}".strip()
-    return (outlook_clean or plan_clean or STANCE_LABELS.get(stance, STANCE_LABELS["FLAT"])).strip()
+    if outlook_clean:
+        parts.append(outlook_clean)
+    if plan_clean:
+        parts.append(plan_clean)
+    if option_plan and option_plan.strip():
+        parts.append(f"【期权策略】{option_plan.strip()}")
+
+    return "\n\n".join(parts).strip() or STANCE_LABELS.get(stance, STANCE_LABELS["FLAT"])
+
+
+def compact_market_context(market_ctx: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """提炼四维现货/价差/仓单/席位摘要供 Supabase 入库与移动端展示。"""
+    if not market_ctx or not market_ctx.get("available"):
+        return {"available": False}
+    spreads = market_ctx.get("cross_spreads", {}) or {}
+    ranks = market_ctx.get("top20_ranks", {}) or {}
+    receipts = market_ctx.get("receipts", {}) or {}
+    ru_dom = (market_ctx.get("dominants", {}) or {}).get("RU", {}) or {}
+    ru_contract = str(ru_dom.get("contract", "")).upper()
+    ru_rank = ranks.get(ru_contract, {}) if ru_contract else next(
+        (v for k, v in ranks.items() if k.startswith("RU")), {}
+    )
+    ru_rec = next((v for v in receipts.values() if v.get("code") == "RU"), {})
+    return {
+        "available": True,
+        "quotes_date": market_ctx.get("quotes_date"),
+        "receipts_date": market_ctx.get("receipts_date"),
+        "ru_contract": ru_contract,
+        "ru_settle": ru_dom.get("settle"),
+        "ru_br_spread": spreads.get("RU_minus_BR"),
+        "ru_nr_spread": spreads.get("RU_minus_NR"),
+        "ru_01_05": spreads.get("RU_01_minus_05"),
+        "ru_05_09": spreads.get("RU_05_minus_09"),
+        "ru_warrant_tons": ru_rec.get("total_warrant"),
+        "ru_warrant_chg": ru_rec.get("daily_change"),
+        "top20_net_long": ru_rank.get("top20_net_long"),
+        "top20_net_long_chg": ru_rank.get("top20_net_long_chg"),
+        "top20_bias": ru_rank.get("bias"),
+        "seasonality": market_ctx.get("seasonality", ""),
+    }
+
+
+def compact_options_context(options_ctx: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """提炼期权微结构摘要（移除冗长全链，保留客户端看板与风控所需全部核心字段）。"""
+    if not options_ctx or not options_ctx.get("available"):
+        return {"available": False}
+    keep_keys = [
+        "available", "source", "trade_date", "contract", "spot_price", "dte",
+        "total_call_oi", "total_put_oi", "pcr_oi", "full_pcr_oi", "call_to_put_ratio",
+        "call_wall", "call_wall_oi", "call_wall_oi_chg", "call_wall_share_pct",
+        "call_wall_delta", "call_wall_iv", "call_wall_2", "macro_call_wall",
+        "put_wall", "put_wall_oi", "put_wall_oi_chg", "put_wall_share_pct", "macro_put_wall",
+        "max_pain", "full_max_pain", "max_pain_payout_wan",
+        "atm_strike", "atm_iv", "call_skew", "skew_label",
+        "gamma_trigger", "put_break_trigger", "gamma_regime", "gamma_regime_label",
+        "suggested_strategy",
+    ]
+    return {k: options_ctx[k] for k in keep_keys if k in options_ctx}
+
+
+def build_key_watch_levels(
+    ind: Dict[str, Any],
+    kronos: Dict[str, Any],
+    options_ctx: Optional[Dict[str, Any]],
+    plan_levels: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """生成有序重要盯盘位置清单，供客户端看板与 ru_key_level_watcher.py 定时推送使用。"""
+    levels: List[Dict[str, Any]] = []
+    seen = set()
+
+    def _add(lv: Any, tag: str, label: str, priority: str = "HIGH") -> None:
+        try:
+            v = round_tick(float(lv))
+        except Exception:
+            return
+        if v <= 0 or (tag, v) in seen:
+            return
+        seen.add((tag, v))
+        levels.append({"level": int(v), "tag": tag, "label": label, "priority": priority})
+
+    if options_ctx and options_ctx.get("available"):
+        _add(options_ctx.get("gamma_trigger"), "GAMMA_BREAK", f"负Gamma逼空翻多红线(破Call Wall+50)", "CRITICAL")
+        _add(
+            options_ctx.get("call_wall"),
+            "CALL_WALL",
+            f"Call Wall强压制({options_ctx.get('call_wall_oi', 0)}手)",
+            "HIGH",
+        )
+        _add(options_ctx.get("max_pain"), "MAX_PAIN", "期权最大痛点(中线引力位)", "HIGH")
+        _add(
+            options_ctx.get("put_wall"),
+            "PUT_WALL",
+            f"Put Wall托底支撑({options_ctx.get('put_wall_oi', 0)}手)",
+            "HIGH",
+        )
+
+    _add(plan_levels.get("r1") or ind.get("r1"), "R1", "1H通道上轨阻力R1", "HIGH")
+    _add(plan_levels.get("s1") or ind.get("s1"), "S1", "1H通道下轨支撑S1", "HIGH")
+    if plan_levels.get("stop_loss", 0) > 0:
+        _add(plan_levels["stop_loss"], "SL", "策略防守止损位", "CRITICAL")
+    if plan_levels.get("tp1", 0) > 0:
+        _add(plan_levels["tp1"], "TP1", "策略第一目标位T1", "HIGH")
+    k1d = (kronos.get("mtf") or {}).get("1D") or {}
+    if k1d.get("pred_close"):
+        _add(k1d["pred_close"], "KRONOS_1D_P50", "Kronos日线5日中位目标", "INFO")
+
+    levels.sort(key=lambda x: x["level"], reverse=True)
+    return levels
+
+
+def build_default_path_forecast(
+    ind: Dict[str, Any],
+    kronos: Dict[str, Any],
+    options_ctx: Optional[Dict[str, Any]],
+    market_ctx: Optional[Dict[str, Any]],
+    stance: str,
+) -> Dict[str, Any]:
+    """基于三周期 Kronos + 期权墙 + 四维现货构造确定性的未来大概率路径基准。"""
+    p = int(round(ind["last_price"]))
+    r1 = int(round(ind["r1"]))
+    s1 = int(round(ind["s1"]))
+    k1h_p50 = int(round(kronos["mtf"]["1H"]["pred_close"]))
+    k1d_p50 = int(round(kronos["mtf"]["1D"]["pred_close"]))
+    k_bias = kronos["kronos_bias"]
+    opt_ok = bool(options_ctx and options_ctx.get("available"))
+    cw = int(options_ctx["call_wall"]) if opt_ok else r1
+    gt = int(options_ctx["gamma_trigger"]) if opt_ok else int(round_tick(r1 + 50))
+    mp = int(options_ctx["max_pain"]) if opt_ok else k1d_p50
+    pw = int(options_ctx["put_wall"]) if opt_ok else s1
+    opt_brief = (options_ctx.get("suggested_strategy", {}) or {}).get("brief", "") if opt_ok else ""
+
+    if k_bias == "BEAR" or (opt_ok and options_ctx.get("gamma_regime") == "CALL_WALL_PINNING"):
+        prob = 72 if (opt_ok and k_bias == "BEAR") else 65
+        target_low = min(mp, k1d_p50)
+        target_high = max(mp, k1d_p50)
+        headline = f"冲高{min(r1, cw)}-{cw}遇阻回落，中线回归{target_low}-{target_high}"
+        primary_path = (
+            f"短线借惯性试探 {min(r1, cw)}~{cw} 强压区滞涨 → "
+            f"1H 拐头回测 {k1h_p50} → 1~2周向痛点/日线中位 {target_low}~{target_high} 均值回归。"
+        )
+        alt_path = f"若放量增仓实体站稳 {gt}，触发负Gamma挤压脉冲至 {int(round_tick(cw + 500))}，空单须立即止损。"
+        regime = "冲高遇阻/均值回归"
+    elif k_bias == "BULL" or (opt_ok and options_ctx.get("gamma_regime") == "PUT_WALL_SUPPORT"):
+        prob = 70 if (opt_ok and k_bias == "BULL") else 64
+        headline = f"回踩{s1}企稳走强，上看{max(r1, k1h_p50)}-{cw}"
+        primary_path = (
+            f"短线回踩 {s1} 附近获支撑 → 顺势推升测试 1H 目标 {k1h_p50} → 中线剑指 {cw} 期权阻力墙。"
+        )
+        alt_path = f"若放量跌破 {int(round_tick(min(s1, pw) - 50))}，多头结构破坏转弱下探 {int(round(ind['s2']))}。"
+        regime = "回踩企稳/震荡上行"
+    else:
+        prob = 62
+        headline = f"{s1}-{r1} 区间拉锯，等待破位方向选择"
+        primary_path = f"价格在 {s1}~{r1} 间反复震荡消化筹码，1H 中位锚定 {k1h_p50}、期权痛点 {mp}。"
+        alt_path = f"向上放量破 {gt} 转逼空走强；向下放量破 {int(round_tick(s1 - 50))} 转单边回调。"
+        regime = "区间震荡博弈"
+
+    return {
+        "headline": headline,
+        "primary_prob": prob,
+        "primary_path": primary_path,
+        "alt_prob": 100 - prob,
+        "alt_path": alt_path,
+        "option_plan": opt_brief or "期权数据暂缺，以期货关键位风控为主。",
+        "regime": regime,
+    }
 
 
 def stance_to_direction(stance: str) -> str:
@@ -733,7 +935,12 @@ def detect_breakout_conflict(ind: Dict[str, Any], kronos: Dict[str, Any]) -> Dic
 
 
 def build_rule_baseline(
-    contract: str, mode: str, ind: Dict[str, Any], kronos: Dict[str, Any]
+    contract: str,
+    mode: str,
+    ind: Dict[str, Any],
+    kronos: Dict[str, Any],
+    options_ctx: Optional[Dict[str, Any]] = None,
+    market_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """规则引擎基准方案（作为无大模型或 API 超时时的零故障兜底）。"""
     p = ind["last_price"]
@@ -842,11 +1049,21 @@ def build_rule_baseline(
             )
             risk_note = "无明确优势不开仓，严防假突破与夜盘跳空。"
 
+    path_fc = build_default_path_forecast(ind, kronos, options_ctx, market_ctx, stance)
     summary = _format_conclusion_text(
-        stance, trend_outlook, trading_plan, ind["r1"], ind["r2"], ind["s1"], ind["s2"]
+        stance,
+        trend_outlook,
+        trading_plan,
+        ind["r1"],
+        ind["r2"],
+        ind["s1"],
+        ind["s2"],
+        path_headline=path_fc["headline"],
+        primary_prob=path_fc["primary_prob"],
+        option_plan=path_fc["option_plan"],
     )
 
-    return {
+    plan_out = {
         "stance": stance,
         "direction": direction,
         "confidence": int(confidence),
@@ -862,8 +1079,11 @@ def build_rule_baseline(
         "s2": ind["s2"],
         "risk_note": risk_note,
         "summary_text": summary,
+        "path_forecast": path_fc,
         "llm_tag": "规则引擎",
     }
+    path_fc["key_watch_levels"] = build_key_watch_levels(ind, kronos, options_ctx, plan_out)
+    return plan_out
 
 
 def _extract_json_object(raw_text: str) -> Dict[str, Any]:
@@ -898,6 +1118,9 @@ def _validate_and_merge_llm(
     last_price: float,
     llm_tag: str,
     conflict: Optional[Dict[str, Any]] = None,
+    ind: Optional[Dict[str, Any]] = None,
+    kronos: Optional[Dict[str, Any]] = None,
+    options_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """程序级风控护栏：5元/吨取整、几何校验、放量破位熔断、四态定性映射与极简结果格式化（不限字数不截断）。"""
     stance = str(llm_out.get("stance", baseline.get("stance", "FLAT"))).upper().strip()
@@ -993,18 +1216,52 @@ def _validate_and_merge_llm(
     trading_plan = str(llm_out.get("trading_plan", "")).strip()
     risk_note = str(llm_out.get("risk_note", baseline["risk_note"])).strip() or baseline["risk_note"]
 
+    base_pf = dict(baseline.get("path_forecast") or {})
+    p_headline = str(llm_out.get("path_headline", "")).strip() or base_pf.get("headline", "")
+    raw_prob = llm_out.get("primary_prob")
+    try:
+        p_prob = int(max(50, min(88, int(raw_prob)))) if raw_prob is not None else int(base_pf.get("primary_prob", 65))
+    except Exception:
+        p_prob = int(base_pf.get("primary_prob", 65))
+    p_primary = str(llm_out.get("primary_path", "")).strip() or base_pf.get("primary_path", "")
+    p_alt = str(llm_out.get("alt_path", "")).strip() or base_pf.get("alt_path", "")
+    p_opt = str(llm_out.get("option_plan", "")).strip() or base_pf.get("option_plan", "")
+
+    path_forecast = {
+        "headline": p_headline,
+        "primary_prob": p_prob,
+        "primary_path": p_primary,
+        "alt_prob": 100 - p_prob,
+        "alt_path": p_alt,
+        "option_plan": p_opt,
+        "regime": base_pf.get("regime", ""),
+    }
+
     if conflict_triggered:
         # 被熔断拦截时，改用安全观望方案，避免残余逆势挂单指令出现在战报中
         summary = baseline["summary_text"]
         risk_note = conflict["warning"]
+        path_forecast["primary_prob"] = min(55, path_forecast["primary_prob"])
+        path_forecast["alt_prob"] = 100 - path_forecast["primary_prob"]
     elif trend_outlook and trading_plan:
         if conflict and conflict.get("active") and conflict.get("warning") not in risk_note:
             risk_note = conflict["warning"]
-        summary = _format_conclusion_text(stance, trend_outlook, trading_plan, r1, r2, s1, s2)
+        summary = _format_conclusion_text(
+            stance,
+            trend_outlook,
+            trading_plan,
+            r1,
+            r2,
+            s1,
+            s2,
+            path_headline=p_headline,
+            primary_prob=p_prob,
+            option_plan=p_opt,
+        )
     else:
         summary = baseline["summary_text"]
 
-    return {
+    merged = {
         "stance": stance,
         "direction": direction,
         "confidence": confidence,
@@ -1020,8 +1277,14 @@ def _validate_and_merge_llm(
         "s2": s2,
         "risk_note": risk_note,
         "summary_text": summary,
+        "path_forecast": path_forecast,
         "llm_tag": llm_tag,
     }
+    if ind and kronos:
+        path_forecast["key_watch_levels"] = build_key_watch_levels(ind, kronos, options_ctx, merged)
+    else:
+        path_forecast["key_watch_levels"] = base_pf.get("key_watch_levels", [])
+    return merged
 
 
 def run_llm_synthesis(
@@ -1032,6 +1295,7 @@ def run_llm_synthesis(
     baseline: Dict[str, Any],
     provider: str,
     market_ctx: Optional[Dict[str, Any]] = None,
+    options_ctx: Optional[Dict[str, Any]] = None,
     recent_signals: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """纯 Gemini 三周期精准研判引擎（默认 gemini-3.5-flash-lite，失败自动回退 gemini-helium）。"""
@@ -1095,6 +1359,7 @@ def run_llm_synthesis(
         "price_position": ind["price_position"],
         "alignment_summary": alignment_summary,
         "shfe_market_context": market_ctx or {"available": False},
+        "options_context": options_ctx or {"available": False},
         "recent_signals_feedback": recent_signals or [],
         "indicators_mtf": ind["tf"],
         "kronos_mtf_forecast": {
@@ -1119,7 +1384,8 @@ def run_llm_synthesis(
     }
     user_prompt = (
         f"请综合以下上期所天然橡胶主力合约（{contract}）三周期（15m/1H/1D）量化指标、Kronos-base 路径分布、"
-        "上期所四维行情/龙虎榜/仓单上下文与近期历史信号反馈，按决策矩阵严格研判，直接按移动端实战分级样式交付唯一操作定性、走势研判与可执行策略：\n"
+        "上期所四维行情/龙虎榜/仓单上下文、期权链微结构（Call/Put Wall、Max Pain、PCR、IV Skew、负Gamma红线）与近期历史信号反馈，"
+        "按七维决策矩阵严格研判，直接交付未来大概率路径预测（主路径% vs 尾部风险）、唯一操作定性、期货策略与期权策略：\n"
         + json.dumps(context_payload, ensure_ascii=False, indent=2)
     )
 
@@ -1128,7 +1394,16 @@ def run_llm_synthesis(
         try:
             print(f"[LLM] 调用 Gemini:{m}...", flush=True)
             raw = _call_gemini(gemini_key, m, user_prompt)
-            plan = _validate_and_merge_llm(raw, baseline, ind["last_price"], "Gemini", conflict=conflict)
+            plan = _validate_and_merge_llm(
+                raw,
+                baseline,
+                ind["last_price"],
+                "Gemini",
+                conflict=conflict,
+                ind=ind,
+                kronos=kronos,
+                options_ctx=options_ctx,
+            )
             print(
                 f"[LLM Gemini 研判成功] 模型={m} 定性={plan['stance']}({plan['confidence']}%) | "
                 + plan["summary_text"].replace("\n", " / "),
@@ -1148,6 +1423,8 @@ def build_final_record(
     ind: Dict[str, Any],
     kronos: Dict[str, Any],
     plan: Dict[str, Any],
+    options_ctx: Optional[Dict[str, Any]] = None,
+    market_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     return {
         "bar_time": ind["bar_time"],
@@ -1183,6 +1460,9 @@ def build_final_record(
         "kronos_paths": kronos["kronos_paths"],
         "summary_text": plan["summary_text"],
         "risk_note": plan["risk_note"],
+        "options_context": compact_options_context(options_ctx),
+        "path_forecast": plan.get("path_forecast") or {},
+        "market_context": compact_market_context(market_ctx),
     }
 
 
@@ -1362,15 +1642,21 @@ def main() -> int:
         "top_p": float(os.getenv("TOP_P", "0.9")),
     }
 
+    options_ctx: Dict[str, Any] = {"available": False}
     if args.mock:
         contract, df_15m, df_1h, df_1d = generate_mock_data()
+        from ru_options_context import fetch_ru_options_context
+
+        options_ctx = fetch_ru_options_context(
+            contract, float(df_1h["close"].iloc[-1]), now_cst=now_shanghai(), mock=True
+        )
     else:
         tq_user = os.getenv("TQ_USER", "").strip()
         tq_pass = os.getenv("TQ_PASS", "").strip()
         if not tq_user or not tq_pass:
             print("[ERROR] 请配置 TQ_USER 和 TQ_PASS", file=sys.stderr)
             return 1
-        contract, df_15m, df_1h, df_1d = fetch_ru_from_tqsdk(
+        contract, df_15m, df_1h, df_1d, options_ctx = fetch_ru_from_tqsdk(
             tq_user,
             tq_pass,
             mode=args.mode,
@@ -1422,7 +1708,6 @@ def main() -> int:
         mock=args.mock,
     )
 
-    baseline = build_rule_baseline(contract, args.mode, ind, kronos)
     market_ctx: Dict[str, Any] = {"available": False}
     if not args.mock:
         try:
@@ -1438,6 +1723,28 @@ def main() -> int:
         except Exception as exc:
             print(f"[四维上下文警告] 抓取上期所日报失败（降级继续）: {exc}", file=sys.stderr, flush=True)
 
+        if not options_ctx.get("available"):
+            try:
+                from ru_options_context import fetch_ru_options_context
+
+                options_ctx = fetch_ru_options_context(contract, ind["last_price"], now_cst=now_shanghai(), mock=False)
+            except Exception as exc:
+                print(f"[期权上下文警告] 抓取期权链失败（降级继续）: {exc}", file=sys.stderr, flush=True)
+
+    if options_ctx.get("available"):
+        print(
+            f"[期权微结构] 来源={options_ctx.get('source')} DTE={options_ctx.get('dte')}天 "
+            f"CallWall={options_ctx.get('call_wall')}({options_ctx.get('call_wall_oi')}手) "
+            f"PutWall={options_ctx.get('put_wall')}({options_ctx.get('put_wall_oi')}手) "
+            f"MaxPain={options_ctx.get('max_pain')} PCR={options_ctx.get('pcr_oi')} "
+            f"ATM_IV={options_ctx.get('atm_iv')}% Gamma红线={options_ctx.get('gamma_trigger')}",
+            flush=True,
+        )
+
+    baseline = build_rule_baseline(
+        contract, args.mode, ind, kronos, options_ctx=options_ctx, market_ctx=market_ctx
+    )
+
     recent_signals: List[Dict[str, Any]] = []
     if not args.mock and sb_url and sb_key:
         recent_signals = fetch_recent_signals_from_supabase(sb_url, sb_key, ind["last_price"], limit=3)
@@ -1451,10 +1758,19 @@ def main() -> int:
         baseline,
         llm_provider,
         market_ctx=market_ctx,
+        options_ctx=options_ctx,
         recent_signals=recent_signals,
     )
 
-    record = build_final_record(contract, args.mode, ind, kronos, final_plan)
+    record = build_final_record(
+        contract,
+        args.mode,
+        ind,
+        kronos,
+        final_plan,
+        options_ctx=options_ctx,
+        market_ctx=market_ctx,
+    )
     print(f"\n--- 精简战报（来源: {final_plan['llm_tag']} | 字数: {len(record['summary_text'])}）---")
     print(record["summary_text"])
     print("------------------------------------------\n")
